@@ -1,7 +1,7 @@
 //! A small app that shows most of Fang. Run it with `bazel run //examples/hello`, then try:
 //!
 //!     curl localhost:8000/
-//!     curl localhost:8000/greet?name=Ada
+//!     curl 'localhost:8000/greet?name=Ada'
 //!     curl localhost:8000/users/42
 //!     curl -d name=Grace localhost:8000/users
 //!     curl -d 'any text' localhost:8000/echo

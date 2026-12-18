@@ -1,15 +1,42 @@
-# Fang
+<p align="center">
+  <img src="docs/logo.svg" width="150" alt="Fang's logo: two fangs and a drop of venom">
+</p>
 
-A web framework for Rattle in the spirit of Flask, whose HTTP parser comes with proofs.
+<h1 align="center">Fang</h1>
+
+<p align="center">
+  <strong>A web framework that feels like Flask, built on a request parser that is proved safe.</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/status-experimental-orange" alt="Status: experimental">
+  <img src="https://img.shields.io/badge/written_in-Rattle-1D4032" alt="Written in Rattle">
+  <img src="https://img.shields.io/badge/license-MIT-84CC16" alt="License: MIT">
+</p>
+
+<p align="center">
+  <a href="#a-quick-look">Quick look</a> ·
+  <a href="#why-proofs">Why proofs?</a> ·
+  <a href="#where-fang-stands">Status</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="docs/python.md">Guide for Python developers</a>
+</p>
+
+---
+
+## A quick look
+
+If you've written this in Flask:
+
+```python
+@app.get("/users/<id>")
+def show_user(id):
+    return jsonify(id=id, name="Ada")
+```
+
+then you can already read Fang:
 
 ```rust
-use fang::{App, Json, Request, Response};
-
-fn hello(request: &Request) -> Response {
-    let name = request.query("name").unwrap_or("world");
-    Response::text(format!("Hello, {name}!"))
-}
-
 fn show_user(request: &Request) -> Response {
     let id = request.param("id").unwrap_or("");
     Response::json(Json::object().set("id", id).set("name", "Ada"))
@@ -17,46 +44,180 @@ fn show_user(request: &Request) -> Response {
 
 fn main() {
     let mut app = App::new();
-    app.get("/", hello);
     app.get("/users/{id}", show_user);
     app.run("127.0.0.1:8000");
 }
 ```
 
-If you know Flask, [docs/python.md](docs/python.md) maps what you know onto Fang.
+You write a plain function for each page, tell the app which URL it answers, and run it. No
+decorators and no magic, and **you never write a proof**. The proofs are Fang's job.
 
-## What is proved
+## Why proofs?
 
-Fang has two crates. `fang_core` reads every byte that a client sends and writes every byte of each
-response, does no IO, and has a contract on each function. `fang` is the part that apps use, and it is
-written in Rattle's Rust dialect, so it reads like ordinary code.
+Before a web framework can call your code, it has to read raw bytes off the network and work out
+what they mean: where a request starts, where it ends, and what its headers say. That part is small
+and boring, and it is exactly where attackers look.
 
-| Claim | Where | Status |
+**Request smuggling.** Your app usually sits behind a proxy. Suppose the proxy and your server
+disagree about where a request ends, because the request gives its length in two conflicting ways.
+An attacker can then hide a second request inside the first. The proxy checks only the outer one,
+and your server runs both. Bugs of this kind have been found in many popular servers and proxies.
+
+**Header injection.** If a header can contain a line break, someone who controls part of it can
+start a new header of their own, such as one that sets a cookie.
+
+Tests catch the cases that someone thought of. A **proof** covers every input there could ever be,
+however strange or hostile. Fang's rules for reading requests are written down precisely, and a
+proof checker has verified that:
+
+| | Guarantee | In plain words |
 |---|---|---|
-| An accepted request has no Transfer-Encoding, and at most one Content-Length, whose digits are the body's length. This rules out request smuggling. | `accepted_is_framed` in [core/specs/Lib.antt](core/specs/Lib.antt) | Proved, and checked by AnTT |
-| No header that a handler sees holds CR, LF or NUL, and every name is a lowercase token. | `accepted_is_clean`, same file | Proved, and checked by AnTT |
-| The spec reads 18 sample requests and responses as it should, including the usual attacks. | [logic/examples/Lib.antt](logic/examples/Lib.antt) | Checked by AnTT |
-| `fang_core`'s code computes that spec exactly: the parser, routes and response writer. Every function is total, so on any input it returns, and never panics or reads out of bounds. | The contracts in [core/src](core/src) | Stated, but not checked yet: see below |
-| `fang` is memory safe. | Rattle proves it of any crate in the dialect | Not checked yet |
-| `fang` never panics. | | Not claimed. A panic aborts the process, as Rattle has no unwinding. |
+| 🔒 | **No request smuggling** | Fang never accepts a request whose length is in doubt: no `Transfer-Encoding`, and at most one `Content-Length`, which must be digits only. |
+| 🧼 | **No hidden line breaks** | No header that your code sees contains a line break or a NUL byte, so echoing a header back can't inject a new one. |
 
-Fang was written on a machine that can't run Rattle, which needs x86-64 Linux. So the AnTT checker
-was built on its own, and it checked the spec and the theorems above. The Rattle code and its
-contracts have never been compiled. The first build will print open goals, which are the next work.
+Fang is also strict by design. It refuses requests with a bare line break, a space before a
+colon, a header folded onto two lines, or an unknown method. It writes the `Content-Length` of
+every response itself, so that it always matches the body, and it leaves out any header your code
+sets that could break the response. Checked examples cover all of these.
 
-## Building
+## How it fits together
 
-You need x86-64 Linux, a checkout of Rattle beside this one (as `../rattle`), and its compiler
-built from source, as Rattle's own README explains.
-
-```sh
-bazel run //examples/hello:hello_unproved   # the example app, with no proofs checked
-bazel test //fang:fang_test                  # the framework's tests
-bazel build //examples/hello                 # the app with every proof checked
-bazel run //core:fang_core.dev               # the core's open goals, as you work on them
+```mermaid
+flowchart LR
+    A([Bytes from the client]) --> B[Read the request]
+    B --> C[Match the route]
+    C --> D[Your function]
+    D --> E[Write the response]
+    E --> F([Bytes to the client])
+    classDef core fill:#84CC16,stroke:#3F6212,color:#0A1611
+    classDef yours fill:#F3F4F6,stroke:#9CA3AF,color:#111827
+    class B,C,E core
+    class D yours
 ```
 
-The spec and its theorems need only AnTT, which builds anywhere that Rust does:
+The green steps are **Fang's core**. It does no networking, and each of its functions comes with a
+precise description of what it computes, which the proofs check against. The grey step is **your
+code**, which is ordinary code. Everything else, such as accepting connections, is plain code too.
+
+## Where Fang stands
+
+Fang is new. Here is exactly how much has been checked:
+
+| | Part | State |
+|---|---|---|
+| ✅ | The rules for reading requests, and the two guarantees above | Proved, and checked by a proof checker |
+| ✅ | 18 examples of requests, routes and responses, including the attacks above | Checked against those rules |
+| ⏳ | The core's code, which follows those rules | Written, with its proofs set up, but **not compiled yet** |
+| ⏳ | The framework: `App`, `Request`, `Response` and the server | Written, with tests, but **not compiled yet** |
+
+Why "not compiled yet"? Rattle, the language that Fang is written in, runs only on x86-64 Linux,
+and Fang was started on a Mac. The first build on Linux will show what is left to prove. Until
+then, please don't put Fang in front of real users.
+
+## Getting started
+
+You need:
+
+1. **An x86-64 Linux machine.** A cloud VM is fine.
+2. **Rattle**, checked out next to this repository as `../rattle` and built from source, as
+   Rattle's own README explains. This takes a few hours, once.
+
+Then:
+
+```sh
+git clone https://github.com/grandimam/fang
+cd fang
+bazel run //examples/hello:hello_unproved   # runs the example app at localhost:8000
+```
+
+`_unproved` skips the proofs, so it builds in seconds. Leave it off to check every proof as well.
+
+```sh
+curl 'localhost:8000/greet?name=Ada'      # Hello, Ada!
+curl localhost:8000/users/42              # {"id":"42","name":"Ada Lovelace","admin":false}
+curl -d name=Grace localhost:8000/users   # {"name":"Grace"}
+```
+
+New to Rust-style code? [docs/python.md](docs/python.md) maps each Flask habit to Fang, and covers
+the few things that will surprise you.
+
+## The API at a glance
+
+| Flask | Fang |
+|---|---|
+| `@app.get("/users/<id>")` | `app.get("/users/{id}", show_user);` |
+| `request.args.get("page")` | `request.query("page")` |
+| `request.form.get("name")` | `request.form("name")` |
+| `request.headers.get("Accept")` | `request.header("accept")` |
+| `return "Hi"` | `Response::text("Hi")` |
+| `return jsonify(id=1)` | `Response::json(Json::object().set("id", 1))` |
+| `return "Created", 201` | `Response::text("Created").status(201)` |
+| `return redirect("/login")` | `Response::redirect("/login")` |
+| `app.test_client().get("/")` | `app.handle(Request::new("GET", "/"))` |
+
+## Questions
+
+<details>
+<summary><strong>Do I need to know Rust?</strong></summary>
+
+It helps, but no. Fang apps use a small part of the language, and
+[the Python guide](docs/python.md) covers it.
+</details>
+
+<details>
+<summary><strong>Do I need to write proofs?</strong></summary>
+
+No. The proofs cover Fang's core, and your code is ordinary code. You get the guarantees above
+without doing anything.
+</details>
+
+<details>
+<summary><strong>What is Rattle?</strong></summary>
+
+A programming language that looks like Rust. Its compiler can also check mathematical proofs that
+are written next to the code, so that a promise such as "this function never reads out of bounds"
+is checked, not just hoped for.
+</details>
+
+<details>
+<summary><strong>What does "proved" actually promise?</strong></summary>
+
+A proof checker, a program that accepts only valid proofs, has verified that each guarantee holds
+for every possible input. It can't promise that the rules say what you meant, and it says nothing
+about code outside the core. That is why the table above says exactly what is covered.
+</details>
+
+<details>
+<summary><strong>Can I use it in production?</strong></summary>
+
+Not yet. See <a href="#where-fang-stands">where Fang stands</a> and the limits below.
+</details>
+
+## Limits
+
+- **HTTP/1.1 and 1.0 only, without HTTPS.** Put Fang behind a proxy such as nginx or Caddy.
+- **One request per connection.** Fang closes each connection after one response, with no
+  keep-alive yet.
+- **No streamed uploads.** A request that sends its body in chunks gets a 400.
+- **One thread per connection,** with no limit yet on how many.
+- **Size limits:** 16 KiB of headers and 16 MiB of body.
+- **A crash stops the server.** In Rattle a panic ends the process instead of becoming a 500.
+  Avoid `.unwrap()` in handlers, and run Fang under a supervisor such as systemd.
+
+## For the curious: where the proofs live
+
+| Path | What's there |
+|---|---|
+| [core/specs/Wire.antt](core/specs/Wire.antt) | The rules: exactly how bytes become a request, and a response becomes bytes |
+| [core/specs/Lib.antt](core/specs/Lib.antt) | The proofs of the guarantees: `accepted_is_framed` and `accepted_is_clean` |
+| [logic/examples/Lib.antt](logic/examples/Lib.antt) | The 18 checked examples |
+| [core/src](core/src) | The core's code. Each function promises to follow the rules exactly. |
+| [core/proofs](core/proofs) | What the compiler needs to check those promises |
+| [fang/src](fang/src) | The framework that apps use |
+| [examples/hello](examples/hello) | An example app |
+
+The rules and proofs are written in AnTT, the proof language that Rattle uses. You can check them on
+any machine with Rust, Linux or not:
 
 ```sh
 (cd ../rattle/antt && cargo build --release -p antt)
@@ -65,23 +226,6 @@ ANTT=../rattle/antt/target/release/antt
 (cd logic/examples && $ANTT check Lib.antt)
 ```
 
-## Layout
+## License
 
-| Path | Contents |
-|---|---|
-| `core/src` | `fang_core`: the parser, routes and response writer, with contracts |
-| `core/specs/Wire.antt` | What that code computes, as functions on bytes |
-| `core/specs/Lib.antt` | Theorems about those functions |
-| `core/proofs` | Loop invariants and the default tactic for the code's proofs |
-| `fang/src` | `fang`: `App`, `Request`, `Response`, `Json` and the server |
-| `examples/hello` | An app that uses most of Fang |
-| `logic` | AnTT projects that check the spec without Rattle |
-
-## Limits
-
-- HTTP/1.1 and 1.0 only, without TLS. Put Fang behind a proxy such as nginx or Caddy.
-- One request on each connection, which Fang then closes. There is no keep-alive yet.
-- No chunked request bodies: a request with Transfer-Encoding gets 400.
-- A thread for each connection, with no limit on their number.
-- Heads up to 16 KiB and bodies up to 16 MiB.
-- A panic in a handler stops the whole server. Run it under a supervisor such as systemd.
+[MIT](LICENSE)
