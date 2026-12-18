@@ -1,0 +1,59 @@
+//! Writing a response. Fang writes the one Content-Length itself, from the body, and leaves out
+//! any header that could end a line or the head early.
+
+use crate::bytes::{is_token_text, is_trimmed, is_value_text, same_lower};
+use crate::request::Field;
+
+/// The bytes of a whole response. A status outside 100 to 999 is sent as 500, and a reason or a
+/// header that `is_sendable` refuses is left out.
+pub fn render(status: u16, reason: &[u8], fields: &[Field], body: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.render status reason.now fields.now body.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(b"HTTP/1.1 ");
+    let code = if 100 <= status && status <= 999 { status } else { 500 };
+    push_decimal(&mut out, code as usize);
+    out.push(b' ');
+    if is_value_text(reason) {
+        out.extend_from_slice(reason);
+    }
+    out.extend_from_slice(b"\r\n");
+    for field in fields {
+        if is_sendable(field) {
+            out.extend_from_slice(field.name.as_slice());
+            out.extend_from_slice(b": ");
+            out.extend_from_slice(field.value.as_slice());
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+    out.extend_from_slice(b"content-length: ");
+    push_decimal(&mut out, body.len());
+    out.extend_from_slice(b"\r\n\r\n");
+    out.extend_from_slice(body);
+    out
+}
+
+/// Whether Fang sends this header: a token for a name, a value with no CR, LF, NUL or blank at
+/// either end, and never Content-Length or Transfer-Encoding.
+pub fn is_sendable(field: &Field) -> bool
+    ensures { result ≡ specs.is_sendable field.now }
+{
+    let name = field.name.as_slice();
+    let value = field.value.as_slice();
+    !name.is_empty()
+        && is_token_text(name)
+        && is_value_text(value)
+        && is_trimmed(value)
+        && !same_lower(name, b"content-length")
+        && !same_lower(name, b"transfer-encoding")
+}
+
+/// Appends the digits of `n`.
+fn push_decimal(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.decimal n }
+{
+    if n >= 10 {
+        push_decimal(out, n / 10);
+    }
+    out.push(b'0' + (n % 10) as u8);
+}
