@@ -4,3 +4,55 @@
 pub mod Wire
 
 pub from Wire use *
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Wire use
+    Field, Head, Parser, content_length, finish, framing, framing_from, head_with, is_done,
+    method_of, parse_length, same, transfer_encoding
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Comparing bytes
+
+pub same_is_equal : (a b : List ℕ) → same a b ≡ true → a ≡ b
+same_is_equal [] [] _ = refl
+same_is_equal [] (_ ∷ _) h = cc
+same_is_equal (_ ∷ _) [] h = cc
+same_is_equal (x ∷ xs) (y ∷ ys) h = grind (same_is_equal xs ys)
+
+-- ---- No request smuggling
+
+-- How many of the fields have this name.
+abbrev pub count_named : List ℕ → List Field → ℕ
+count_named _ [] = 0
+count_named word (f ∷ rest) = cond (same f.name word) 1 0 + count_named word rest
+
+-- What each Content-Length field says, in order.
+abbrev pub lengths : List Field → List (Option ℕ)
+lengths [] = []
+lengths (f ∷ rest) =
+    cond (same f.name content_length) (parse_length f.value ∷ lengths rest) (lengths rest)
+
+-- A body's length that the fields leave in no doubt: no Transfer-Encoding, and either no
+-- Content-Length and no body, or one Content-Length that reads as that length.
+abbrev pub Framed : List Field → ℕ → Type 0
+Framed fields n =
+    (count_named transfer_encoding fields ≡ 0)
+    × (((lengths fields ≡ []) × (n ≡ 0)) ⊎ (lengths fields ≡ [ some n ]))
+
+-- After a Content-Length, no field may give another, or a Transfer-Encoding.
+pub framing_after : (k : ℕ) (fields : List Field) (n : ℕ) → framing_from (some k) fields ≡ some n
+    → (count_named transfer_encoding fields ≡ 0) × (lengths fields ≡ []) × (n ≡ k)
+framing_after k [] n h = (refl, refl, cc)
+framing_after k (f ∷ rest) n h = grind (framing_after k rest n)
+
+pub framing_is_framed : (fields : List Field) (n : ℕ) → framing fields ≡ some n → Framed fields n
+framing_is_framed [] n h = (refl, inl (refl, cc))
+framing_is_framed (f ∷ rest) n h = grind (framing_is_framed rest n, framing_after, same_is_equal)
+
+pub accepted_is_framed : (p : Parser) (h : Head) → finish p ≡ some h → Framed h.fields h.body_length
+accepted_is_framed p h accepted = framing_is_framed h.fields h.body_length (grind)
