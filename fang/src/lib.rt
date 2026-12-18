@@ -22,6 +22,9 @@
 #![dialect(Rust)]
 
 mod app;
+mod config;
+mod cookie;
+mod files;
 mod json;
 mod request;
 mod response;
@@ -32,6 +35,8 @@ mod text;
 mod tests;
 
 pub use app::{App, Handler};
-pub use json::Json;
+pub use config::Config;
+pub use cookie::Cookie;
+pub use json::{Json, JsonError};
 pub use request::Request;
 pub use response::Response;
