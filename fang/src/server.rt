@@ -1,26 +1,41 @@
-//! The server: a thread for each connection, and one request on each.
+//! The server: a fixed pool of workers, connections kept open between requests, and a clean stop
+//! on Ctrl+C or SIGTERM.
+//!
+//! One thread accepts connections and queues them. Each worker takes one connection at a time,
+//! and answers its requests until the client closes it, it sits idle too long, or Fang stops.
+//! When every worker is busy and the queue is full, a new connection gets 503 at once, so that
+//! Fang slows down under load instead of falling over.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::signal::{Signal, Signals};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fang_core::request::Parser;
+use fang_core::request::{Field, Parser};
 
 use crate::app::App;
+use crate::config::Config;
 use crate::request::Request;
 use crate::response::Response;
 use crate::text;
 
-/// The most bytes of head that Fang reads before it answers 431.
-const HEAD_LIMIT: usize = 16 * 1024;
-/// The largest body that Fang accepts, like Flask's `MAX_CONTENT_LENGTH`.
-const BODY_LIMIT: usize = 16 * 1024 * 1024;
-/// How long Fang waits for a client to send or take more.
-const TIMEOUT_SECONDS: u64 = 10;
+/// What the threads share.
+struct Shared {
+    app: App,
+    /// Set once Fang is told to stop.
+    stopping: AtomicBool,
+    /// Connections accepted and not yet closed.
+    open: AtomicUsize,
+}
 
 pub(crate) fn serve(app: App, address: &str) {
+    // A program has to subscribe to signals before it starts a thread, so that each thread
+    // blocks them. If this fails, Ctrl+C still ends the process, just not cleanly.
+    let signals = Signals::new(&[Signal::Interrupt, Signal::Terminate]);
     let listener = match TcpListener::bind(address) {
         Ok(listener) => listener,
         Err(error) => {
@@ -28,93 +43,290 @@ pub(crate) fn serve(app: App, address: &str) {
             std::process::exit(1);
         }
     };
-    println!(" * Serving Fang app");
-    println!(" * Running on http://{address}/ (Press CTRL+C to quit)");
-    let app = Arc::new(app);
+    let local = listener.local_addr().ok();
+    let workers = app.config.workers.max(1);
+    let backlog = app.config.backlog.max(1);
+    log(format!(" * Serving Fang app with {workers} workers"));
+    log(format!(" * Running on http://{address}/ (Press CTRL+C to quit)"));
+
+    let shared = Arc::new(Shared { app, stopping: AtomicBool::new(false), open: AtomicUsize::new(0) });
+    let (sender, receiver) = mpsc::sync_channel::<TcpStream>(backlog);
+    let receiver = Arc::new(Mutex::new(receiver));
+    for _ in 0..workers {
+        let shared = Arc::clone(&shared);
+        let receiver = Arc::clone(&receiver);
+        thread::spawn(move || work(&shared, &receiver));
+    }
+    let accepting = Arc::clone(&shared);
+    let acceptor = thread::spawn(move || accept(&accepting, listener, sender));
+
+    match signals {
+        Ok(signals) => {
+            let _ = signals.wait();
+        }
+        Err(_) => {
+            let _ = acceptor.join();
+            return;
+        }
+    }
+    log(String::from(" * Stopping: finishing the requests in progress"));
+    shared.stopping.store(true, Ordering::SeqCst);
+    // The acceptor waits in `accept`, so wake it with a connection of our own. On Linux, a
+    // connection to 0.0.0.0 reaches this machine.
+    if let Some(local) = local {
+        let _ = TcpStream::connect_timeout(&local, Duration::from_secs(1));
+    }
+    let grace = Duration::from_secs(shared.app.config.shutdown_seconds);
+    let started = Instant::now();
+    while shared.open.load(Ordering::SeqCst) > 0 && started.elapsed() < grace {
+        thread::sleep(Duration::from_millis(50));
+    }
+    log(String::from(" * Stopped"));
+}
+
+/// Takes connections and queues them for the workers, until Fang stops.
+fn accept(shared: &Shared, listener: TcpListener, sender: SyncSender<TcpStream>) {
     for stream in listener.incoming() {
+        if shared.stopping.load(Ordering::SeqCst) {
+            break;
+        }
         let stream = match stream {
             Ok(stream) => stream,
-            Err(_) => continue,
+            Err(_) => {
+                // Such as running out of file descriptors: wait a little, instead of spinning.
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
         };
-        let app = Arc::clone(&app);
-        thread::spawn(move || answer(&app, stream));
+        shared.open.fetch_add(1, Ordering::SeqCst);
+        match sender.try_send(stream) {
+            Ok(()) => {}
+            Err(TrySendError::Full(stream)) => {
+                refuse(stream);
+                shared.open.fetch_sub(1, Ordering::SeqCst);
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                shared.open.fetch_sub(1, Ordering::SeqCst);
+                break;
+            }
+        }
+    }
+    // Dropping `sender` here lets each worker finish the queue, and then end.
+}
+
+/// Answers a connection that no worker can take with 503, without waiting on the client.
+fn refuse(mut stream: TcpStream) {
+    let _ = stream.set_nonblocking(true);
+    let response = Response::text("Service Unavailable").status(503).header("Retry-After", "1");
+    let _ = stream.write(&response.to_bytes(false, true, None));
+}
+
+/// A worker: serves one queued connection after another.
+fn work(shared: &Shared, receiver: &Mutex<Receiver<TcpStream>>) {
+    loop {
+        let queue = match receiver.lock() {
+            Ok(queue) => queue,
+            Err(_) => return,
+        };
+        let next = queue.recv();
+        drop(queue);
+        match next {
+            Ok(stream) => {
+                serve_connection(shared, stream);
+                shared.open.fetch_sub(1, Ordering::SeqCst);
+            }
+            Err(_) => return,
+        }
     }
 }
 
 enum Failure {
-    /// The client went away, so there is no one to answer.
+    /// The client went away, or never sent anything, so there is no one to answer.
     Closed,
     /// The request was bad, and gets this status.
     Status(u16),
 }
 
-fn answer(app: &App, mut stream: TcpStream) {
-    let timeout = Some(Duration::from_secs(TIMEOUT_SECONDS));
-    let _ = stream.set_read_timeout(timeout);
-    let _ = stream.set_write_timeout(timeout);
-    let remote = match stream.peer_addr() {
+/// Answers the requests on one connection, in order.
+fn serve_connection(shared: &Shared, mut stream: TcpStream) {
+    let config = &shared.app.config;
+    let timeout = Duration::from_secs(config.timeout_seconds.max(1));
+    let keep_alive = Duration::from_secs(config.keep_alive_seconds.max(1));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let _ = stream.set_nodelay(true);
+    let peer = match stream.peer_addr() {
         Ok(address) => address.ip().to_string(),
         Err(_) => String::new(),
     };
-    let bytes = match read_request(&mut stream, remote.clone()) {
-        Ok(mut request) => {
-            let response = app.dispatch(&mut request);
-            println!("{remote} \"{} {}\" {}", request.method(), request.path(), response.status);
-            response.to_bytes(request.method() == "HEAD")
+    // Bytes that came after the last request, such as the start of the next one.
+    let mut pending = Vec::new();
+    let mut served = 0;
+    loop {
+        let wait = if served == 0 { timeout } else { keep_alive };
+        let (mut request, http_10) = match read_request(&mut stream, &mut pending, config, wait, timeout, &peer) {
+            Ok(incoming) => incoming,
+            Err(Failure::Closed) => return,
+            Err(Failure::Status(status)) => {
+                if config.log_requests {
+                    log(format!("{peer} - {status}"));
+                }
+                let response = Response::text(text::reason(status)).status(status);
+                let _ = stream.write_all(&response.to_bytes(false, true, Some(&now())));
+                return;
+            }
+        };
+        let started = Instant::now();
+        served += 1;
+        if config.behind_proxy {
+            if let Some(address) = request.forwarded_for() {
+                request.remote = address;
+            }
         }
-        Err(Failure::Closed) => return,
-        Err(Failure::Status(status)) => {
-            println!("{remote} - {status}");
-            Response::text(text::reason(status)).status(status).to_bytes(false)
+        let close = http_10
+            || wants_close(&request)
+            || config.keep_alive_seconds == 0
+            || served >= config.max_requests_per_connection
+            || shared.stopping.load(Ordering::SeqCst);
+        let response = shared.app.dispatch(&mut request);
+        let bytes = response.to_bytes(request.method() == "HEAD", close, Some(&now()));
+        let written = stream.write_all(&bytes).is_ok();
+        if config.log_requests {
+            let micros = started.elapsed().as_micros();
+            log(format!(
+                "{} \"{} {}\" {} {}.{}ms",
+                request.remote_addr(),
+                request.method(),
+                request.path(),
+                response.status,
+                micros / 1000,
+                micros % 1000 / 100
+            ));
         }
-    };
-    let _ = stream.write_all(&bytes);
-    let _ = stream.flush();
+        if !written || close || shared.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+    }
 }
 
-fn read_request(stream: &mut TcpStream, remote: String) -> Result<Request, Failure> {
+/// Reads one request, and whether it was HTTP/1.0. `wait` is how long to wait for its first
+/// byte, and `timeout` how long the rest of its head may take, and each read of its body.
+fn read_request(
+    stream: &mut TcpStream,
+    pending: &mut Vec<u8>,
+    config: &Config,
+    wait: Duration,
+    timeout: Duration,
+    peer: &str,
+) -> Result<(Request, bool), Failure> {
     let mut parser = Parser::new();
-    let mut buffer = [0u8; 4096];
-    let mut head_size = 0;
-    let mut body = Vec::new();
+    let mut head: Vec<u8> = Vec::new();
+    let mut buffer = [0u8; 8192];
+    let mut chunk = std::mem::take(pending);
+    let mut deadline: Option<Instant> = None;
     loop {
-        let count = match stream.read(&mut buffer) {
-            Ok(0) if head_size == 0 => return Err(Failure::Closed),
-            Ok(0) => return Err(Failure::Status(400)),
-            Ok(count) => count,
-            Err(_) => return Err(Failure::Closed),
-        };
-        let chunk = &buffer[..count];
-        let taken = parser.feed(chunk);
-        head_size += taken;
+        if chunk.is_empty() {
+            let limit = match deadline {
+                None => wait,
+                Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
+                    Some(left) if left >= Duration::from_millis(1) => left,
+                    _ => return Err(Failure::Status(408)),
+                },
+            };
+            let _ = stream.set_read_timeout(Some(limit));
+            let count = match stream.read(&mut buffer) {
+                Ok(0) | Err(_) if head.is_empty() => return Err(Failure::Closed),
+                Ok(0) => return Err(Failure::Status(400)),
+                Ok(count) => count,
+                Err(_) => return Err(Failure::Status(408)),
+            };
+            chunk = buffer[..count].to_vec();
+        }
+        if deadline.is_none() {
+            deadline = Instant::now().checked_add(timeout);
+        }
+        let taken = parser.feed(&chunk);
+        head.extend_from_slice(&chunk[..taken]);
         if parser.is_settled() {
-            body.extend_from_slice(&chunk[taken..]);
+            *pending = chunk[taken..].to_vec();
             break;
         }
-        if head_size > HEAD_LIMIT {
+        chunk.clear();
+        if head.len() > config.max_head {
             return Err(Failure::Status(431));
         }
     }
-    let head = match parser.finish() {
-        Some(head) => head,
+    let parsed = match parser.finish() {
+        Some(parsed) => parsed,
         None => return Err(Failure::Status(400)),
     };
-    let length = head.body_length;
-    if length > BODY_LIMIT {
+    let length = parsed.body_length;
+    if length > config.max_body {
         return Err(Failure::Status(413));
     }
-    // Fang answers one request on each connection, so it ignores anything after this body.
-    body.truncate(length);
+    let mut body = std::mem::take(pending);
+    if body.len() > length {
+        *pending = body.split_off(length);
+    }
+    if body.len() < length && expects_continue(&parsed.fields) {
+        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    let _ = stream.set_read_timeout(Some(timeout));
     while body.len() < length {
         let count = match stream.read(&mut buffer) {
             Ok(0) | Err(_) => return Err(Failure::Closed),
             Ok(count) => count,
         };
-        let wanted = length - body.len();
-        body.extend_from_slice(&buffer[..count.min(wanted)]);
+        let used = count.min(length - body.len());
+        body.extend_from_slice(&buffer[..used]);
+        pending.extend_from_slice(&buffer[used..count]);
     }
-    match Request::from_head(head, body, remote) {
-        Some(request) => Ok(request),
+    let http_10 = is_http_10(&head);
+    match Request::from_head(parsed, body, peer.to_string()) {
+        Some(request) => Ok((request, http_10)),
         None => Err(Failure::Status(400)),
     }
+}
+
+/// Whether a head's request line ends in `HTTP/1.0`. The parser accepted it, so it has one.
+pub(crate) fn is_http_10(head: &[u8]) -> bool {
+    let end = head.iter().position(|&byte| byte == b'\r').unwrap_or(head.len());
+    head[..end].ends_with(b"HTTP/1.0")
+}
+
+/// Whether the client waits for `100 Continue` before it sends the body, as curl does.
+fn expects_continue(fields: &[Field]) -> bool {
+    for field in fields {
+        if field.name.as_slice() == b"expect" && field.value.as_slice().eq_ignore_ascii_case(b"100-continue") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the client asked to close the connection after this request.
+pub(crate) fn wants_close(request: &Request) -> bool {
+    let value = request.header("connection").unwrap_or("");
+    for token in value.split(',') {
+        if token.trim().eq_ignore_ascii_case("close") {
+            return true;
+        }
+    }
+    false
+}
+
+/// The time now, for the Date header.
+fn now() -> String {
+    let seconds = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_secs(),
+        Err(_) => 0,
+    };
+    text::http_date(seconds)
+}
+
+/// Prints a line. Unlike `println!`, it doesn't panic, and so stop the server, if the output is
+/// closed.
+fn log(line: String) {
+    let mut out = std::io::stdout();
+    let _ = out.write_all(format!("{line}\n").as_bytes());
+    let _ = out.flush();
 }
