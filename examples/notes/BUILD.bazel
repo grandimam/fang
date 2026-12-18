@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# A JSON API, with every proof checked.
+rattle_binary(
+    name = "notes",
+    deps = [
+        "//core:fang_core",
+        "//fang",
+        "@rattle//library/std",
+    ],
+)
+
+# The same app with no proofs checked, which builds in seconds, for trying changes.
+rattle_binary(
+    name = "notes_unproved",
+    proved = False,
+    deps = [
+        "//core:fang_core",
+        "//fang",
+        "@rattle//library/std",
+    ],
+)

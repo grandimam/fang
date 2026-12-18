@@ -1,0 +1,131 @@
+//! A JSON API for notes, kept in memory and shared between Fang's workers. Run it with
+//! `bazel run //examples/notes`, then try:
+//!
+//!     curl localhost:8000/notes
+//!     curl -H 'Content-Type: application/json' -d '{"text": "Buy milk"}' localhost:8000/notes
+//!     curl localhost:8000/notes/1
+//!     curl -X DELETE localhost:8000/notes/1
+//!
+//! With `NOTES_TOKEN` set, every request but `/health` needs `Authorization: Bearer <token>`.
+
+#![dialect(Rust)]
+
+use std::sync::{Arc, Mutex};
+
+use fang::{App, Json, Request, Response};
+
+struct Note {
+    id: i64,
+    text: String,
+}
+
+struct Notes {
+    next_id: i64,
+    items: Vec<Note>,
+}
+
+type Store = Arc<Mutex<Notes>>;
+
+fn to_json(note: &Note) -> Json {
+    Json::object().set("id", note.id).set("text", note.text.as_str())
+}
+
+/// An error as JSON, like `{"error": "..."}`.
+fn error(status: u16, message: &str) -> Response {
+    Response::json(Json::object().set("error", message)).status(status)
+}
+
+/// The note's id from the path, as in `/notes/7`.
+fn id_of(request: &Request) -> Option<i64> {
+    request.param("id").and_then(|id| id.parse::<i64>().ok())
+}
+
+// A lock in Rattle is never poisoned, since a panic ends the process, so `lock()` can't fail.
+
+fn list_notes(_request: &Request, store: &Store) -> Response {
+    let notes = store.lock().unwrap();
+    let mut list = Json::list();
+    for note in &notes.items {
+        list = list.push(to_json(note));
+    }
+    Response::json(list)
+}
+
+fn create_note(request: &Request, store: &Store) -> Response {
+    let data = match request.json() {
+        Some(data) => data,
+        None => return error(400, "send a JSON object, with Content-Type: application/json"),
+    };
+    let text = match data.get_str("text") {
+        Some(text) if !text.trim().is_empty() => text.to_string(),
+        _ => return error(422, "\"text\" must be a string that isn't empty"),
+    };
+    let mut notes = store.lock().unwrap();
+    let note = Note { id: notes.next_id, text };
+    notes.next_id += 1;
+    let body = to_json(&note);
+    notes.items.push(note);
+    Response::json(body).status(201)
+}
+
+fn show_note(request: &Request, store: &Store) -> Response {
+    let id = match id_of(request) {
+        Some(id) => id,
+        None => return error(404, "no such note"),
+    };
+    let notes = store.lock().unwrap();
+    for note in &notes.items {
+        if note.id == id {
+            return Response::json(to_json(note));
+        }
+    }
+    error(404, "no such note")
+}
+
+fn delete_note(request: &Request, store: &Store) -> Response {
+    let id = match id_of(request) {
+        Some(id) => id,
+        None => return error(404, "no such note"),
+    };
+    let mut notes = store.lock().unwrap();
+    match notes.items.iter().position(|note| note.id == id) {
+        Some(at) => {
+            notes.items.remove(at);
+            Response::new(204)
+        }
+        None => error(404, "no such note"),
+    }
+}
+
+fn main() {
+    let store: Store = Arc::new(Mutex::new(Notes { next_id: 1, items: Vec::new() }));
+    let mut app = App::new();
+    app.config.behind_proxy = std::env::var("BEHIND_PROXY").is_ok();
+
+    if let Ok(token) = std::env::var("NOTES_TOKEN") {
+        let expected = format!("Bearer {token}");
+        app.before_request(move |request| {
+            if request.path() == "/health" || request.header("authorization") == Some(expected.as_str()) {
+                None
+            } else {
+                Some(error(401, "send Authorization: Bearer <token>"))
+            }
+        });
+    }
+    app.after_request(|_request, response| response.header("X-Content-Type-Options", "nosniff"));
+    app.error_handler(404, |_request| error(404, "no such page"));
+    app.error_handler(405, |_request| error(405, "that method isn't allowed here"));
+
+    app.get("/health", |_request| Response::text("ok"));
+    let notes = Arc::clone(&store);
+    app.get("/notes", move |request| list_notes(request, &notes));
+    let notes = Arc::clone(&store);
+    app.post("/notes", move |request| create_note(request, &notes));
+    let notes = Arc::clone(&store);
+    app.get("/notes/{id}", move |request| show_note(request, &notes));
+    let notes = Arc::clone(&store);
+    app.delete("/notes/{id}", move |request| delete_note(request, &notes));
+
+    let port = std::env::var("PORT").unwrap_or_else(|_| String::from("8000"));
+    app.run(&format!("127.0.0.1:{port}"));
+}
