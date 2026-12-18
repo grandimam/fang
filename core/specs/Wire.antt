@@ -1,0 +1,389 @@
+-- What Fang reads and writes on the wire, as functions on bytes.
+--
+-- The code in `src/` is proved to compute exactly these functions, and `Lib.antt` proves what
+-- they guarantee. Bytes are numbers below 256. This file imports only AnTT's own libraries, so
+-- `logic/` can check it without Rattle.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- Bytes
+
+abbrev pub within : ℕ → ℕ → ℕ → Bool
+within low high c = leb low c && leb c high
+
+abbrev pub is_digit : ℕ → Bool
+is_digit c = within 48 57 c
+
+abbrev pub is_alpha : ℕ → Bool
+is_alpha c = within 65 90 c || within 97 122 c
+
+-- The marks that a token may hold: ! # $ % & ' * + - . ^ _ ` | ~
+abbrev pub is_mark : ℕ → Bool
+is_mark c =
+    eqb c 33 || within 35 39 c || within 42 43 c || within 45 46 c || within 94 96 c
+    || eqb c 124 || eqb c 126
+
+-- A byte of a token, such as a method or a field's name (RFC 9110, section 5.6.2).
+abbrev pub is_tchar : ℕ → Bool
+is_tchar c = is_digit c || is_alpha c || is_mark c
+
+-- A byte of a request target: anything visible, so no space and no control.
+abbrev pub is_target_byte : ℕ → Bool
+is_target_byte c = within 33 126 c
+
+-- Space or tab.
+abbrev pub is_blank : ℕ → Bool
+is_blank c = eqb c 32 || eqb c 9
+
+-- A byte of a field's value: visible, blank or above ASCII. Never CR, LF or NUL.
+abbrev pub is_value_byte : ℕ → Bool
+is_value_byte c = is_blank c || within 33 126 c || within 128 255 c
+
+abbrev pub lower : ℕ → ℕ
+lower c = cond (within 65 90 c) (c + 32) c
+
+abbrev pub is_empty : List ℕ → Bool
+is_empty bytes = eqb (length bytes) 0
+
+-- Whether two byte strings are equal, decided a byte at a time.
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ rest) (b ∷ others) = eqb a b && same rest others
+
+-- Whether the first is the second, ignoring ASCII case in the first. The second is lowercase.
+abbrev pub same_lower : List ℕ → List ℕ → Bool
+same_lower [] [] = true
+same_lower [] (_ ∷ _) = false
+same_lower (_ ∷ _) [] = false
+same_lower (a ∷ rest) (b ∷ others) = eqb (lower a) b && same_lower rest others
+
+abbrev pub every : (ℕ → Bool) → List ℕ → Bool
+every _ [] = true
+every holds (c ∷ rest) = holds c && every holds rest
+
+-- ---- Words
+
+abbrev pub crlf : List ℕ
+crlf = [ 13, 10 ]
+
+-- "content-length" and "transfer-encoding", as a field's name is lowercase once read.
+abbrev pub content_length : List ℕ
+content_length = [ 99, 111, 110, 116, 101, 110, 116, 45, 108, 101, 110, 103, 116, 104 ]
+
+abbrev pub transfer_encoding : List ℕ
+transfer_encoding = [ 116, 114, 97, 110, 115, 102, 101, 114, 45, 101, 110, 99, 111, 100, 105, 110, 103 ]
+
+-- "HTTP/1.1" and "HTTP/1.0"
+abbrev pub http_11 : List ℕ
+http_11 = [ 72, 84, 84, 80, 47, 49, 46, 49 ]
+
+abbrev pub http_10 : List ℕ
+http_10 = [ 72, 84, 84, 80, 47, 49, 46, 48 ]
+
+-- ---- Requests
+
+pub data Method : Type 0 where
+  get : Method
+  head : Method
+  post : Method
+  put : Method
+  patch : Method
+  delete : Method
+  options : Method
+
+abbrev pub method_of : List ℕ → Option Method
+method_of word =
+    cond (same word [ 71, 69, 84 ]) (some get)
+    (cond (same word [ 72, 69, 65, 68 ]) (some head)
+    (cond (same word [ 80, 79, 83, 84 ]) (some post)
+    (cond (same word [ 80, 85, 84 ]) (some put)
+    (cond (same word [ 80, 65, 84, 67, 72 ]) (some patch)
+    (cond (same word [ 68, 69, 76, 69, 84, 69 ]) (some delete)
+    (cond (same word [ 79, 80, 84, 73, 79, 78, 83 ]) (some options)
+    none))))))
+
+-- A header line, once read: its name in lowercase, and its value without the blanks around it.
+pub record Field : Type 0 where
+  pub name : List ℕ
+  pub value : List ℕ
+
+abbrev pub field : List ℕ → List ℕ → Field
+field name value = record { name = name; value = value }
+
+-- Where the parser is in a request's head.
+pub data Phase : Type 0 where
+  in_method : Phase
+  in_target : Phase
+  in_version : Phase
+  after_line : Phase
+  at_field : Phase
+  in_name : Phase
+  before_value : Phase
+  in_value : Phase
+  after_value : Phase
+  after_head : Phase
+  done : Phase
+  failed : Phase
+
+-- What the parser has read. `kept` is how much of `value` precedes its trailing blanks.
+pub record Parser : Type 0 where
+  pub phase : Phase
+  pub method : List ℕ
+  pub target : List ℕ
+  pub version : List ℕ
+  pub fields : List Field
+  pub name : List ℕ
+  pub value : List ℕ
+  pub kept : ℕ
+
+abbrev pub parser :
+    Phase → List ℕ → List ℕ → List ℕ → List Field → List ℕ → List ℕ → ℕ → Parser
+parser phase method target version fields name value kept = record {
+  phase = phase; method = method; target = target; version = version; fields = fields;
+  name = name; value = value; kept = kept;
+}
+
+abbrev pub start : Parser
+start = record {
+  phase = in_method; method = []; target = []; version = []; fields = []; name = []; value = [];
+  kept = 0;
+}
+
+abbrev pub go : Parser → Phase → Parser
+go p next = record p { phase = next }
+
+-- One byte's effect. Every line ends in CR LF, and a bare LF, a blank before a colon, a folded
+-- line or any control byte fails the request.
+abbrev pub step_at : Phase → Parser → ℕ → Parser
+step_at in_method p c =
+    cond (eqb c 32) (cond (is_empty p.method) (go p failed) (go p in_target))
+    (cond (is_tchar c) (record p { method = p.method ++ [ c ] }) (go p failed))
+step_at in_target p c =
+    cond (eqb c 32) (cond (is_empty p.target) (go p failed) (go p in_version))
+    (cond (is_target_byte c) (record p { target = p.target ++ [ c ] }) (go p failed))
+step_at in_version p c =
+    cond (eqb c 13) (go p after_line)
+    (cond (is_target_byte c) (record p { version = p.version ++ [ c ] }) (go p failed))
+step_at after_line p c = cond (eqb c 10) (go p at_field) (go p failed)
+step_at at_field p c =
+    cond (eqb c 13) (go p after_head)
+    (cond (is_tchar c) (record p { phase = in_name; name = p.name ++ [ lower c ] }) (go p failed))
+step_at in_name p c =
+    cond (eqb c 58) (go p before_value)
+    (cond (is_tchar c) (record p { name = p.name ++ [ lower c ] }) (go p failed))
+step_at before_value p c =
+    cond (is_blank c) p
+    (cond (eqb c 13) (go p after_value)
+    (cond (is_value_byte c)
+      (record p { phase = in_value; value = p.value ++ [ c ]; kept = length (p.value ++ [ c ]) })
+      (go p failed)))
+step_at in_value p c =
+    cond (eqb c 13) (go p after_value)
+    (cond (is_blank c) (record p { value = p.value ++ [ c ] })
+    (cond (is_value_byte c)
+      (record p { value = p.value ++ [ c ]; kept = length (p.value ++ [ c ]) })
+      (go p failed)))
+step_at after_value p c =
+    cond (eqb c 10)
+      (record p {
+        phase = at_field; fields = p.fields ++ [ field p.name (take p.kept p.value) ];
+        name = []; value = []; kept = 0;
+      })
+      (go p failed)
+step_at after_head p c = cond (eqb c 10) (go p done) (go p failed)
+step_at done p _ = p
+step_at failed p _ = p
+
+abbrev pub step : Parser → ℕ → Parser
+step p c = step_at p.phase p c
+
+abbrev pub is_settled : Phase → Bool
+is_settled in_method = false
+is_settled in_target = false
+is_settled in_version = false
+is_settled after_line = false
+is_settled at_field = false
+is_settled in_name = false
+is_settled before_value = false
+is_settled in_value = false
+is_settled after_value = false
+is_settled after_head = false
+is_settled done = true
+is_settled failed = true
+
+abbrev pub is_done : Phase → Bool
+is_done in_method = false
+is_done in_target = false
+is_done in_version = false
+is_done after_line = false
+is_done at_field = false
+is_done in_name = false
+is_done before_value = false
+is_done in_value = false
+is_done after_value = false
+is_done after_head = false
+is_done done = true
+is_done failed = false
+
+-- Feeding stops where the head ends or fails. The bytes that it leaves are the body.
+abbrev pub feed : Parser → List ℕ → Parser
+feed p [] = p
+feed p (c ∷ rest) = cond (is_settled p.phase) p (feed (step p c) rest)
+
+-- How many bytes `feed` takes.
+abbrev pub used : Parser → List ℕ → ℕ
+used _ [] = 0
+used p (c ∷ rest) = cond (is_settled p.phase) 0 (suc (used (step p c) rest))
+
+-- The largest Content-Length that is read before its last digit, so the value stays below 10^13.
+abbrev pub length_limit : ℕ
+length_limit = 1000000000000
+
+abbrev pub decimal_from : ℕ → List ℕ → Option ℕ
+decimal_from n [] = some n
+decimal_from n (c ∷ rest) =
+    cond (is_digit c && leb n length_limit) (decimal_from (n * 10 + (c - 48)) rest) none
+
+abbrev pub parse_length : List ℕ → Option ℕ
+parse_length value = cond (is_empty value) none (decimal_from 0 value)
+
+-- The body's length, if the fields leave no doubt of it: Content-Length at most once, with
+-- digits only, and no Transfer-Encoding. `seen` is the Content-Length so far.
+abbrev pub framing_from : Option ℕ → List Field → Option ℕ
+framing_from none [] = some 0
+framing_from (some n) [] = some n
+framing_from none (f ∷ rest) =
+    cond (same f.name content_length)
+      (elim (parse_length f.value) [ none ↦ none | some n ↦ framing_from (some n) rest ])
+      (cond (same f.name transfer_encoding) none (framing_from none rest))
+framing_from (some n) (f ∷ rest) =
+    cond (same f.name content_length) none
+      (cond (same f.name transfer_encoding) none (framing_from (some n) rest))
+
+abbrev pub framing : List Field → Option ℕ
+framing fields = framing_from none fields
+
+-- A request's head, once read.
+pub record Head : Type 0 where
+  pub method : Method
+  pub target : List ℕ
+  pub fields : List Field
+  pub body_length : ℕ
+
+abbrev pub head_parts : Method → List ℕ → List Field → ℕ → Head
+head_parts method target fields body_length = record {
+  method = method; target = target; fields = fields; body_length = body_length;
+}
+
+abbrev pub is_version : List ℕ → Bool
+is_version v = same v http_11 || same v http_10
+
+-- A target in origin form, the only one that Fang serves, starts with a slash.
+abbrev pub is_origin : List ℕ → Bool
+is_origin [] = false
+is_origin (c ∷ _) = eqb c 47
+
+abbrev pub head_with : Parser → Method → Option Head
+head_with p m =
+    cond (is_version p.version && is_origin p.target)
+      (elim (framing p.fields) [
+        | none ↦ none
+        | some n ↦ some (head_parts m p.target p.fields n)
+      ])
+      none
+
+abbrev pub finish : Parser → Option Head
+finish p =
+    cond (is_done p.phase)
+      (elim (method_of p.method) [ none ↦ none | some m ↦ head_with p m ])
+      none
+
+-- ---- Routes
+
+-- A route's segment: a word that must match, or a `{name}` that takes any segment but the empty one.
+pub data Piece : Type 0 where
+  literal : List ℕ → Piece
+  param : List ℕ → Piece
+
+-- A path's segments, which slashes separate: "/users/42" has "", "users" and "42".
+abbrev pub split_from : List ℕ → List ℕ → List (List ℕ)
+split_from current [] = [ current ]
+split_from current (c ∷ rest) =
+    cond (eqb c 47) (current ∷ split_from [] rest) (split_from (current ++ [ c ]) rest)
+
+abbrev pub segments : List ℕ → List (List ℕ)
+segments path = split_from [] path
+
+-- The values of a route's parameters, in order, if its pieces match the segments.
+abbrev pub bind_from : List (List ℕ) → List Piece → List (List ℕ) → Option (List (List ℕ))
+bind_from values [] [] = some values
+bind_from _ [] (_ ∷ _) = none
+bind_from _ (_ ∷ _) [] = none
+bind_from values (literal word ∷ pieces) (s ∷ rest) =
+    cond (same word s) (bind_from values pieces rest) none
+bind_from values (param _ ∷ pieces) (s ∷ rest) =
+    cond (is_empty s) none (bind_from (values ++ [ s ]) pieces rest)
+
+abbrev pub capture : List Piece → List ℕ → Option (List (List ℕ))
+capture pieces path = bind_from [] pieces (segments path)
+
+-- ---- Responses
+
+-- The digits of `n`, most significant first. The fuel only has to be at least `n`.
+abbrev pub decimal_by : ℕ → ℕ → List ℕ
+decimal_by zero n = [ 48 + n ]
+decimal_by (suc fuel) n = cond (ltb n 10) [] (decimal_by fuel (n / 10)) ++ [ 48 + n % 10 ]
+
+abbrev pub decimal : ℕ → List ℕ
+decimal n = decimal_by n n
+
+-- A status code has three digits. Anything else is sent as 500.
+abbrev pub fit_status : ℕ → ℕ
+fit_status code = cond (within 100 999 code) code 500
+
+-- A reason phrase that could break the status line is left out.
+abbrev pub fit_reason : List ℕ → List ℕ
+fit_reason reason = cond (every is_value_byte reason) reason []
+
+-- A header that Fang sends: a token for a name, a value with no CR, LF, NUL or blank at either end,
+-- and never a framing header, since Fang writes Content-Length itself.
+abbrev pub ends_unblank : ℕ → List ℕ → Bool
+ends_unblank last [] = not (is_blank last)
+ends_unblank _ (c ∷ rest) = ends_unblank c rest
+
+abbrev pub is_trimmed : List ℕ → Bool
+is_trimmed [] = true
+is_trimmed (c ∷ rest) = not (is_blank c) && ends_unblank c rest
+
+abbrev pub is_sendable : Field → Bool
+is_sendable f =
+    not (is_empty f.name) && every is_tchar f.name
+    && every is_value_byte f.value && is_trimmed f.value
+    && not (same_lower f.name content_length) && not (same_lower f.name transfer_encoding)
+
+abbrev pub field_lines : List Field → List ℕ
+field_lines [] = []
+field_lines (f ∷ rest) =
+    cond (is_sendable f) (f.name ++ [ 58, 32 ] ++ f.value ++ crlf) [] ++ field_lines rest
+
+-- "HTTP/1.1 " and "content-length: "
+abbrev pub status_prefix : List ℕ
+status_prefix = http_11 ++ [ 32 ]
+
+abbrev pub length_prefix : List ℕ
+length_prefix = content_length ++ [ 58, 32 ]
+
+-- A whole response. Its one Content-Length is always the body's length.
+abbrev pub render : ℕ → List ℕ → List Field → List ℕ → List ℕ
+render status reason fields body =
+    status_prefix ++ decimal (fit_status status) ++ [ 32 ] ++ fit_reason reason ++ crlf
+    ++ field_lines fields
+    ++ length_prefix ++ decimal (length body) ++ crlf ++ crlf
+    ++ body

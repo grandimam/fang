@@ -1,0 +1,6 @@
+-- Fang's specification. `Wire` defines what the code computes, and this file proves what that
+-- guarantees. Contracts name each definition as `specs.NAME`.
+
+pub mod Wire
+
+pub from Wire use *
