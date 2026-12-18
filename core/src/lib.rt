@@ -1,0 +1,15 @@
+//! The proven part of Fang: reading a request's head, matching its path against a route, and
+//! writing a response.
+//!
+//! None of it does IO, and all of it is total: on any bytes at all, each function returns, and
+//! never panics or reads out of bounds. Each contract says that the function computes its twin in
+//! `specs/Wire.antt`, and `specs/Lib.antt` proves what those twins guarantee, such as that an
+//! accepted request's length is never in doubt.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod bytes;
+pub mod request;
+pub mod response;
+pub mod route;

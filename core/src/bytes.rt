@@ -1,0 +1,142 @@
+//! Byte classes and comparisons. Each is the twin of a definition in `specs/Wire.antt`.
+
+/// `0` to `9`.
+pub fn is_digit(c: u8) -> bool
+    ensures { result ≡ specs.is_digit c }
+{
+    b'0' <= c && c <= b'9'
+}
+
+/// An ASCII letter.
+pub fn is_alpha(c: u8) -> bool
+    ensures { result ≡ specs.is_alpha c }
+{
+    (b'A' <= c && c <= b'Z') || (b'a' <= c && c <= b'z')
+}
+
+/// The marks that a token may hold: ``! # $ % & ' * + - . ^ _ ` | ~``.
+fn is_mark(c: u8) -> bool
+    ensures { result ≡ specs.is_mark c }
+{
+    c == b'!'
+        || (b'#' <= c && c <= b'\'')
+        || (b'*' <= c && c <= b'+')
+        || (b'-' <= c && c <= b'.')
+        || (b'^' <= c && c <= b'`')
+        || c == b'|'
+        || c == b'~'
+}
+
+/// A byte of a token, such as a method or a header's name.
+pub fn is_tchar(c: u8) -> bool
+    ensures { result ≡ specs.is_tchar c }
+{
+    is_digit(c) || is_alpha(c) || is_mark(c)
+}
+
+/// A byte of a request's target: anything visible, so no space and no control.
+pub fn is_target_byte(c: u8) -> bool
+    ensures { result ≡ specs.is_target_byte c }
+{
+    b'!' <= c && c <= b'~'
+}
+
+/// Space or tab.
+pub fn is_blank(c: u8) -> bool
+    ensures { result ≡ specs.is_blank c }
+{
+    c == b' ' || c == b'\t'
+}
+
+/// A byte of a header's value: visible, blank or above ASCII. Never CR, LF or NUL.
+pub fn is_value_byte(c: u8) -> bool
+    ensures { result ≡ specs.is_value_byte c }
+{
+    is_blank(c) || (b'!' <= c && c <= b'~') || (128 <= c && c <= 255)
+}
+
+/// The byte in lowercase, if it is an ASCII letter.
+pub fn lower(c: u8) -> u8
+    ensures { result ≡ specs.lower c }
+{
+    if b'A' <= c && c <= b'Z' { c + 32 } else { c }
+}
+
+/// Whether the two hold the same bytes.
+pub fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `text` is `word` in any case. `word` is lowercase.
+pub fn same_lower(text: &[u8], word: &[u8]) -> bool
+    ensures { result ≡ specs.same_lower text.now word.now }
+{
+    if text.len() != word.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < text.len() {
+        if lower(text[i]) != word[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether every byte could be in a token.
+pub fn is_token_text(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.every specs.is_tchar bytes.now }
+{
+    for &c in bytes {
+        if !is_tchar(c) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether every byte could be in a header's value.
+pub fn is_value_text(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.every specs.is_value_byte bytes.now }
+{
+    for &c in bytes {
+        if !is_value_byte(c) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the value has no blank at either end.
+pub fn is_trimmed(value: &[u8]) -> bool
+    ensures { result ≡ specs.is_trimmed value.now }
+{
+    if value.is_empty() {
+        return true;
+    }
+    !is_blank(value[0]) && ends_unblank(value[0], &value[1..])
+}
+
+/// Whether the last of `first` and then `rest` isn't blank.
+fn ends_unblank(first: u8, rest: &[u8]) -> bool
+    ensures { result ≡ specs.ends_unblank first rest.now }
+{
+    let mut last = first;
+    for &c in rest {
+        last = c;
+    }
+    !is_blank(last)
+}

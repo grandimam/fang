@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The proven part of Fang: reading requests, matching routes and writing responses.
+rattle_library(
+    name = "fang_core",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)
