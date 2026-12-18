@@ -3,6 +3,7 @@
 use fang_core::request::Field;
 use fang_core::response::render;
 
+use crate::cookie::Cookie;
 use crate::text;
 
 /// An HTTP response, built in one expression as Flask's helpers would make it.
@@ -15,6 +16,8 @@ use crate::text;
 /// | `return "Created", 201` | `Response::text("Created").status(201)` |
 /// | `resp.headers["X-Id"] = "7"` | `.header("X-Id", "7")` |
 /// | `return redirect("/login")` | `Response::redirect("/login")` |
+/// | `resp.set_cookie("theme", "dark")` | `.cookie("theme", "dark")` |
+/// | `resp.delete_cookie("theme")` | `.delete_cookie("theme")` |
 /// | `abort(404)` | `return Response::not_found()` |
 pub struct Response {
     pub(crate) status: u16,
@@ -71,6 +74,25 @@ impl Response {
         self
     }
 
+    /// The same response, setting a cookie with `Cookie`'s safe defaults.
+    pub fn cookie(self, name: &str, value: &str) -> Response {
+        self.set_cookie(Cookie::new(name, value))
+    }
+
+    /// The same response, setting a cookie. One with a character that a cookie can't hold, such
+    /// as `;`, isn't set.
+    pub fn set_cookie(self, cookie: Cookie) -> Response {
+        match cookie.to_header() {
+            Some(value) => self.header("Set-Cookie", &value),
+            None => self,
+        }
+    }
+
+    /// The same response, telling the browser to forget a cookie.
+    pub fn delete_cookie(self, name: &str) -> Response {
+        self.set_cookie(Cookie::new(name, "").max_age(0))
+    }
+
     fn with_type(content_type: &str, body: Vec<u8>) -> Response {
         Response { status: 200, headers: Vec::new(), body }.header("Content-Type", content_type)
     }
@@ -101,13 +123,21 @@ impl Response {
     }
 
     /// The bytes to send. For a HEAD request, only the head, though its Content-Length is still
-    /// the body's.
-    pub(crate) fn to_bytes(&self, head_only: bool) -> Vec<u8> {
+    /// the body's. With `close`, it tells the client that the connection ends after it. A `date`
+    /// goes in a Date header, unless the handler set one.
+    pub(crate) fn to_bytes(&self, head_only: bool, close: bool, date: Option<&str>) -> Vec<u8> {
         let mut fields = Vec::new();
         for (name, value) in &self.headers {
             fields.push(Field { name: name.as_bytes().to_vec(), value: value.as_bytes().to_vec() });
         }
-        fields.push(Field { name: b"Connection".to_vec(), value: b"close".to_vec() });
+        if let Some(date) = date {
+            if self.get_header("date").is_none() {
+                fields.push(Field { name: b"Date".to_vec(), value: date.as_bytes().to_vec() });
+            }
+        }
+        if close {
+            fields.push(Field { name: b"Connection".to_vec(), value: b"close".to_vec() });
+        }
         let mut bytes = render(self.status, text::reason(self.status).as_bytes(), &fields, &self.body);
         if head_only {
             bytes.truncate(bytes.len() - self.body.len());
