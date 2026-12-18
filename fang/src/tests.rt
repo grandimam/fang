@@ -1,8 +1,11 @@
 //! Tests that run an app without a network, as Flask's test client does.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use fang_core::request::Parser;
 
-use crate::{App, Json, Request, Response};
+use crate::{App, Cookie, Json, Request, Response};
 
 fn index(_request: &Request) -> Response {
     Response::text("home")
@@ -30,7 +33,7 @@ fn app() -> App {
 }
 
 fn bytes_of(response: &Response) -> String {
-    String::from_utf8(response.to_bytes(false)).unwrap()
+    String::from_utf8(response.to_bytes(false, true, None)).unwrap()
 }
 
 #[test]
@@ -98,7 +101,7 @@ fn leaves_out_broken_headers() {
 
 #[test]
 fn answers_head_without_a_body() {
-    let bytes = Response::text("hello").to_bytes(true);
+    let bytes = Response::text("hello").to_bytes(true, true, None);
     assert!(String::from_utf8(bytes).unwrap().ends_with("content-length: 5\r\n\r\n"));
 }
 
@@ -129,4 +132,178 @@ fn refuses_a_smuggled_request() {
     let mut parser = Parser::new();
     parser.feed(raw);
     assert!(parser.finish().is_none());
+}
+
+#[test]
+fn says_which_methods_a_path_takes() {
+    let response = app().handle(Request::new("GET", "/users"));
+    assert_eq!(response.status_code(), 405);
+    assert_eq!(response.get_header("allow"), Some("POST"));
+    let response = app().handle(Request::new("DELETE", "/users/1"));
+    assert_eq!(response.get_header("allow"), Some("GET, HEAD"));
+}
+
+#[test]
+fn takes_closures_that_hold_state() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&count);
+    let mut app = App::new();
+    app.post("/hits", move |_request| {
+        let hits = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        Response::text(format!("{hits}"))
+    });
+    app.handle(Request::new("POST", "/hits"));
+    let response = app.handle(Request::new("POST", "/hits"));
+    assert_eq!(response.text_body(), "2");
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+}
+
+fn needs_token(request: &Request) -> Option<Response> {
+    match request.header("authorization") {
+        Some("Bearer secret") => None,
+        _ => Some(Response::text("Unauthorized").status(401)),
+    }
+}
+
+fn tag(_request: &Request, response: Response) -> Response {
+    response.header("X-Served-By", "fang")
+}
+
+#[test]
+fn runs_hooks_around_routes() {
+    let mut app = app();
+    app.before_request(needs_token);
+    app.after_request(tag);
+    let refused = app.handle(Request::new("GET", "/"));
+    assert_eq!(refused.status_code(), 401);
+    assert_eq!(refused.get_header("x-served-by"), Some("fang"));
+    let allowed = app.handle(Request::new("GET", "/").with_header("Authorization", "Bearer secret"));
+    assert_eq!(allowed.text_body(), "home");
+    assert_eq!(allowed.get_header("x-served-by"), Some("fang"));
+}
+
+fn missing_page(request: &Request) -> Response {
+    Response::html(format!("<p>No page at {}</p>", request.path()))
+}
+
+#[test]
+fn uses_error_handlers() {
+    let mut app = app();
+    app.error_handler(404, missing_page);
+    let response = app.handle(Request::new("GET", "/nowhere"));
+    assert_eq!(response.status_code(), 404);
+    assert_eq!(response.text_body(), "<p>No page at /nowhere</p>");
+}
+
+#[test]
+fn reads_json() {
+    let text = r#" {"name": "Ada \u00e9\ud83d\ude00", "age": 36, "score": -1.5e2, "tags": ["a", null, true],
+        "big": 99999999999999999999, "name": "Grace"} "#;
+    let data = Json::parse(text).unwrap();
+    assert_eq!(data.get_str("name"), Some("Grace"));
+    assert_eq!(data.get_i64("age"), Some(36));
+    assert_eq!(data.get_f64("score"), Some(-150.0));
+    assert_eq!(data.get_f64("big"), Some(1e20));
+    let tags = data.get("tags").unwrap();
+    assert_eq!(tags.at(0).and_then(|tag| tag.as_str()), Some("a"));
+    assert!(tags.at(1).unwrap().is_null());
+    assert_eq!(tags.at(2).and_then(|tag| tag.as_bool()), Some(true));
+    let first = Json::parse(r#"{"name": "Ada \u00e9\ud83d\ude00"}"#).unwrap();
+    assert_eq!(first.get_str("name"), Some("Ada é😀"));
+}
+
+#[test]
+fn refuses_bad_json() {
+    for text in ["", "[1,]", "{\"a\" 1}", "01", "1.", "-", "\"a\nb\"", "\"\\ud800\"", "tru", "[1] 2", "{'a': 1}"] {
+        assert!(Json::parse(text).is_err(), "{text:?}");
+    }
+    let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
+    assert!(Json::parse(&deep).is_err());
+    let fine = format!("{}{}", "[".repeat(128), "]".repeat(128));
+    assert!(Json::parse(&fine).is_ok());
+}
+
+#[test]
+fn reads_json_only_when_it_says_so() {
+    let posted = |kind: &str| Request::new("POST", "/").with_header("Content-Type", kind).with_body("{\"a\": 1}");
+    assert_eq!(posted("application/json").json().and_then(|data| data.get_i64("a")), Some(1));
+    assert!(posted("application/json; charset=utf-8").json().is_some());
+    assert!(posted("application/merge-patch+json").json().is_some());
+    assert!(posted("text/plain").json().is_none());
+    assert!(Request::new("POST", "/").with_body("{}").json().is_none());
+}
+
+#[test]
+fn reads_cookies() {
+    let request = Request::new("GET", "/").with_header("Cookie", "theme=dark; session=abc123; quoted=\"q\"");
+    assert_eq!(request.cookie("session"), Some("abc123"));
+    assert_eq!(request.cookie("quoted"), Some("q"));
+    assert_eq!(request.cookie("missing"), None);
+}
+
+#[test]
+fn sets_cookies_safely() {
+    let response = Response::text("").cookie("theme", "dark");
+    assert_eq!(response.get_header("set-cookie"), Some("theme=dark; Path=/; HttpOnly; SameSite=Lax"));
+    let session = Cookie::new("session", "abc").max_age(60).secure().same_site("Strict");
+    let response = Response::text("").set_cookie(session);
+    assert_eq!(response.get_header("set-cookie"), Some("session=abc; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"));
+    assert_eq!(Response::text("").cookie("bad", "a;b").get_header("set-cookie"), None);
+    assert_eq!(Response::text("").cookie("bad", "a\r\nX: y").get_header("set-cookie"), None);
+    let gone = Response::text("").delete_cookie("theme");
+    assert_eq!(gone.get_header("set-cookie"), Some("theme=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"));
+}
+
+#[test]
+fn keeps_static_files_in_their_folder() {
+    use crate::files::{content_type, is_safe};
+    for segment in ["..", ".", ".env", ".git", "", "a\\b"] {
+        assert!(!is_safe(segment), "{segment:?}");
+    }
+    assert!(is_safe("app.css"));
+    assert_eq!(content_type("site/app.CSS"), "text/css; charset=utf-8");
+    assert_eq!(content_type("README"), "application/octet-stream");
+    let mut app = App::new();
+    app.static_files("/static", "/nonexistent");
+    assert_eq!(app.handle(Request::new("GET", "/static/../etc/passwd")).status_code(), 404);
+    assert_eq!(app.handle(Request::new("GET", "/static/%2e%2e/etc/passwd")).status_code(), 404);
+    assert_eq!(app.handle(Request::new("GET", "/staticfile")).status_code(), 404);
+}
+
+#[test]
+fn writes_dates_as_http_does() {
+    assert_eq!(crate::text::http_date(784111777), "Sun, 06 Nov 1994 08:49:37 GMT");
+    assert_eq!(crate::text::http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+    assert_eq!(crate::text::http_date(951782400), "Tue, 29 Feb 2000 00:00:00 GMT");
+}
+
+#[test]
+fn keeps_connections_open_unless_told() {
+    use crate::server::{is_http_10, wants_close};
+    assert!(is_http_10(b"GET / HTTP/1.0\r\nHost: a\r\n\r\n"));
+    assert!(!is_http_10(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
+    assert!(wants_close(&Request::new("GET", "/").with_header("Connection", "keep-alive, Close")));
+    assert!(!wants_close(&Request::new("GET", "/")));
+    let open = String::from_utf8(Response::text("hi").to_bytes(false, false, Some("Thu, 01 Jan 1970 00:00:00 GMT"))).unwrap();
+    assert!(!open.contains("Connection"));
+    assert!(open.contains("Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n"));
+}
+
+#[test]
+fn reads_the_address_a_proxy_gives() {
+    let request = Request::new("GET", "/").with_header("X-Forwarded-For", "6.6.6.6, 203.0.113.7");
+    assert_eq!(request.forwarded_for(), Some(String::from("203.0.113.7")));
+    assert_eq!(Request::new("GET", "/").forwarded_for(), None);
+}
+
+#[test]
+fn reads_pipelined_requests_in_order() {
+    let raw = b"POST /users HTTP/1.1\r\nContent-Length: 2\r\n\r\nhiGET / HTTP/1.1\r\n\r\n";
+    let mut parser = Parser::new();
+    let taken = parser.feed(raw);
+    let head = parser.finish().unwrap();
+    let rest = &raw[taken + head.body_length..];
+    let mut next = Parser::new();
+    next.feed(rest);
+    assert_eq!(next.finish().unwrap().target, b"/".to_vec());
 }

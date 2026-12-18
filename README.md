@@ -114,6 +114,7 @@ Fang is new. Here is exactly how much has been checked:
 | ✅ | 18 examples of requests, routes and responses, including the attacks above | Checked against those rules |
 | ✅ | The core's code, which follows those rules | Compiled, and proved to follow them exactly |
 | ✅ | The framework: `App`, `Request`, `Response` and the server | Compiled, proved memory safe, and its tests pass |
+| ⏳ | The production features: a worker pool, keep-alive, JSON input, hooks, cookies and static files | Written, with tests, but **not compiled yet** |
 
 The proofs cover the core, not your handlers, and Fang is still young. Rattle itself is a
 research preview that [its README](https://github.com/anthropics/rattle) says is not security audited and should not be used for
@@ -159,7 +160,24 @@ the few things that will surprise you.
 | `return jsonify(id=1)` | `Response::json(Json::object().set("id", 1))` |
 | `return "Created", 201` | `Response::text("Created").status(201)` |
 | `return redirect("/login")` | `Response::redirect("/login")` |
+| `request.get_json()` | `request.json()` |
+| `request.cookies.get("session")` | `request.cookie("session")` |
+| `resp.set_cookie("theme", "dark")` | `.cookie("theme", "dark")` |
+| `@app.before_request` | `app.before_request(check_token);` |
+| `@app.errorhandler(404)` | `app.error_handler(404, not_found_page);` |
+| `Flask(static_folder="static")` | `app.static_files("/static", "static");` |
+| `app.config["MAX_CONTENT_LENGTH"]` | `app.config.max_body` |
 | `app.test_client().get("/")` | `app.handle(Request::new("GET", "/"))` |
+
+[examples/notes](examples/notes/src/main.rt) is a JSON API that uses most of these, with a store
+that its handlers share.
+
+## Running in production
+
+[docs/deploy.md](docs/deploy.md) sets Fang up as you would set up Flask under gunicorn: several
+copies behind nginx, kept running by systemd, with a checklist for going live. Each copy has a
+fixed pool of workers, keeps connections open between requests, answers 503 at once when it is
+full, and finishes its requests in progress when systemd stops it.
 
 ## Questions
 
@@ -211,21 +229,22 @@ about code outside the core. That is why the table above says exactly what is co
 <details>
 <summary><strong>Can I use it in production?</strong></summary>
 
-Not yet. The core is proved, but Fang is young and has the limits below, such as no keep-alive
-and no cap on threads. And Rattle is a research preview, which [its README](https://github.com/anthropics/rattle) says is not
-security audited and should not be used for deployment.
+Not yet. Fang now has what a production server needs, and [docs/deploy.md](docs/deploy.md)
+shows how to run it. But those parts have yet to be built and load tested, and Rattle is a
+research preview, which [its README](https://github.com/anthropics/rattle) says is not security audited and should not be used for
+deployment.
 </details>
 
 ## Limits
 
-- **HTTP/1.1 and 1.0 only, without HTTPS.** Put Fang behind a proxy such as nginx or Caddy.
-- **One request per connection.** Fang closes each connection after one response, with no
-  keep-alive yet.
-- **No streamed uploads.** A request that sends its body in chunks gets a 400.
-- **One thread per connection,** with no limit yet on how many.
-- **Size limits:** 16 KiB of headers and 16 MiB of body.
-- **A crash stops the server.** In Rattle a panic ends the process instead of becoming a 500.
-  Avoid `.unwrap()` in handlers, and run Fang under a supervisor such as systemd.
+- **HTTP/1.1 and 1.0 only, without HTTPS or HTTP/2.** Put Fang behind nginx or Caddy, which
+  handle both.
+- **No uploads sent in chunks.** A request with `Transfer-Encoding` gets 400. Behind nginx this
+  doesn't matter, since nginx gives Fang each upload with a Content-Length.
+- **No streamed responses.** A response is built whole before it is sent.
+- **A crash stops the process.** In Rattle a panic ends the process instead of becoming a 500.
+  Avoid `.unwrap()` in handlers, and run several copies, as
+  [docs/deploy.md](docs/deploy.md) explains.
 
 ## For the curious: where the proofs live
 

@@ -1,20 +1,25 @@
-//! Routes, and the app that holds them: Flask's `app`.
+//! Routes, hooks and the app that holds them: Flask's `app`.
 
 use fang_core::request::Method;
 use fang_core::route::{self, Piece};
 
+use crate::config::Config;
+use crate::files::Files;
 use crate::request::{method_name, method_named, Request};
 use crate::response::Response;
 use crate::{server, text};
 
-/// A handler: a plain function from a request to a response, as a Flask view is.
+/// A handler: a function or a closure from a request to a response, as a Flask view is.
 ///
 /// ```
 /// fn hello(request: &Request) -> Response {
 ///     Response::text("Hello!")
 /// }
 /// ```
-pub type Handler = fn(&Request) -> Response;
+pub type Handler = Box<dyn Fn(&Request) -> Response + Send + Sync>;
+
+type Before = Box<dyn Fn(&Request) -> Option<Response> + Send + Sync>;
+type After = Box<dyn Fn(&Request, Response) -> Response + Send + Sync>;
 
 struct Route {
     method: Method,
@@ -23,51 +28,94 @@ struct Route {
     handler: Handler,
 }
 
-/// A web app: its routes, and a server to run them.
+/// A web app: its routes, its hooks, and a server to run them.
 ///
 /// | Flask | Fang |
 /// |---|---|
 /// | `app = Flask(__name__)` | `let mut app = App::new();` |
 /// | `@app.get("/users/<id>")` | `app.get("/users/{id}", show_user);` |
 /// | `@app.route("/", methods=["PUT"])` | `app.route("PUT", "/", handler);` |
+/// | `@app.before_request` | `app.before_request(check_token);` |
+/// | `@app.after_request` | `app.after_request(add_headers);` |
+/// | `@app.errorhandler(404)` | `app.error_handler(404, not_found_page);` |
+/// | `Flask(static_folder="static")` | `app.static_files("/static", "static");` |
+/// | `app.config["MAX_CONTENT_LENGTH"] = n` | `app.config.max_body = n;` |
 /// | `app.run(port=8000)` | `app.run("127.0.0.1:8000");` |
 /// | `app.test_client().get("/")` | `app.handle(Request::new("GET", "/"))` |
 pub struct App {
+    /// How the server runs. See `Config` for each setting.
+    pub config: Config,
     routes: Vec<Route>,
+    before: Vec<Before>,
+    after: Vec<After>,
+    errors: Vec<(u16, Handler)>,
+    files: Vec<Files>,
 }
 
 impl App {
     pub fn new() -> App {
-        App { routes: Vec::new() }
+        App {
+            config: Config::new(),
+            routes: Vec::new(),
+            before: Vec::new(),
+            after: Vec::new(),
+            errors: Vec::new(),
+            files: Vec::new(),
+        }
     }
 
     /// Routes GET requests for `path` to `handler`, and HEAD requests too.
-    pub fn get(&mut self, path: &str, handler: Handler) -> &mut App {
+    pub fn get<F>(&mut self, path: &str, handler: F) -> &mut App
+    where
+        F: Fn(&Request) -> Response + Send + Sync + 'static,
+    {
         self.route("GET", path, handler)
     }
 
-    pub fn post(&mut self, path: &str, handler: Handler) -> &mut App {
+    pub fn post<F>(&mut self, path: &str, handler: F) -> &mut App
+    where
+        F: Fn(&Request) -> Response + Send + Sync + 'static,
+    {
         self.route("POST", path, handler)
     }
 
-    pub fn put(&mut self, path: &str, handler: Handler) -> &mut App {
+    pub fn put<F>(&mut self, path: &str, handler: F) -> &mut App
+    where
+        F: Fn(&Request) -> Response + Send + Sync + 'static,
+    {
         self.route("PUT", path, handler)
     }
 
-    pub fn patch(&mut self, path: &str, handler: Handler) -> &mut App {
+    pub fn patch<F>(&mut self, path: &str, handler: F) -> &mut App
+    where
+        F: Fn(&Request) -> Response + Send + Sync + 'static,
+    {
         self.route("PATCH", path, handler)
     }
 
-    pub fn delete(&mut self, path: &str, handler: Handler) -> &mut App {
+    pub fn delete<F>(&mut self, path: &str, handler: F) -> &mut App
+    where
+        F: Fn(&Request) -> Response + Send + Sync + 'static,
+    {
         self.route("DELETE", path, handler)
     }
 
     /// Routes requests with this method for `path` to `handler`. A path is like `/users/{id}`,
     /// where `{id}` takes any one segment, which `request.param("id")` gives back.
     ///
+    /// A handler is a function, or a closure that holds what it needs, such as a database:
+    ///
+    /// ```
+    /// let db = Arc::new(Database::open());
+    /// app.get("/users", move |request| list_users(request, &db));
+    /// ```
+    ///
     /// Panics on a method that Fang doesn't know or a path that doesn't start with `/`, as
     /// Flask raises when it imports a bad route, before any request is served.
-    pub fn route(&mut self, method: &str, path: &str, handler: Handler) -> &mut App {
+    pub fn route<F>(&mut self, method: &str, path: &str, handler: F) -> &mut App
+    where
+        F: Fn(&Request) -> Response + Send + Sync + 'static,
+    {
         let method = match method_named(method) {
             Some(method) => method,
             None => panic!("fang: unknown method {method:?} for route {path:?}"),
@@ -82,11 +130,52 @@ impl App {
                 names.push(text::lossy(name));
             }
         }
-        self.routes.push(Route { method, pieces, names, handler });
+        self.routes.push(Route { method, pieces, names, handler: Box::new(handler) });
         self
     }
 
-    /// Serves the app until the process ends, answering each connection on a thread of its own.
+    /// Runs `hook` before each request, as Flask's `before_request` does. If it gives a response,
+    /// such as a 401 for a missing token, that is the answer, and no route runs.
+    pub fn before_request<F>(&mut self, hook: F) -> &mut App
+    where
+        F: Fn(&Request) -> Option<Response> + Send + Sync + 'static,
+    {
+        self.before.push(Box::new(hook));
+        self
+    }
+
+    /// Runs `hook` on each response before it is sent, as Flask's `after_request` does, such as
+    /// to add a header to them all. It runs even when a `before_request` hook answered.
+    pub fn after_request<F>(&mut self, hook: F) -> &mut App
+    where
+        F: Fn(&Request, Response) -> Response + Send + Sync + 'static,
+    {
+        self.after.push(Box::new(hook));
+        self
+    }
+
+    /// Answers with `handler` in place of Fang's own response for `status`, as Flask's
+    /// `errorhandler` does: 404 for a path with no route, 405 for a route with another method,
+    /// and 400 for a route parameter that isn't UTF-8. The response keeps `status`, unless
+    /// `handler` sets another one.
+    pub fn error_handler<F>(&mut self, status: u16, handler: F) -> &mut App
+    where
+        F: Fn(&Request) -> Response + Send + Sync + 'static,
+    {
+        self.errors.push((status, Box::new(handler)));
+        self
+    }
+
+    /// Serves the files in `folder` under `prefix`, so `app.static_files("/static", "static")`
+    /// answers `/static/app.css` with the file `static/app.css`. Hidden files and `..` are never
+    /// served. For large files or heavy traffic, let a proxy such as nginx serve them.
+    pub fn static_files(&mut self, prefix: &str, folder: &str) -> &mut App {
+        self.files.push(Files::new(prefix, folder));
+        self
+    }
+
+    /// Serves the app until it is told to stop, by Ctrl+C or by `SIGTERM` from a supervisor such
+    /// as systemd. Then it lets the requests in progress finish, and returns.
     pub fn run(self, address: &str) {
         server::serve(self, address);
     }
@@ -97,31 +186,83 @@ impl App {
     }
 
     pub(crate) fn dispatch(&self, request: &mut Request) -> Response {
-        let mut path_matched = false;
+        let mut early = None;
+        for hook in &self.before {
+            if let Some(response) = hook(&*request) {
+                early = Some(response);
+                break;
+            }
+        }
+        let mut response = match early {
+            Some(response) => response,
+            None => self.route_request(request),
+        };
+        for hook in &self.after {
+            response = hook(&*request, response);
+        }
+        response
+    }
+
+    fn route_request(&self, request: &mut Request) -> Response {
+        let method = request.method();
+        if method == "GET" || method == "HEAD" {
+            for files in &self.files {
+                if let Some(response) = files.serve(request.path()) {
+                    return response;
+                }
+            }
+        }
+        let mut allowed: Vec<&'static str> = Vec::new();
         for route in &self.routes {
             let values = match route::capture(&route.pieces, &request.raw_path) {
                 Some(values) => values,
                 None => continue,
             };
-            path_matched = true;
             if !accepts(route.method, request.method) {
+                add_allowed(&mut allowed, method_name(route.method));
                 continue;
             }
             let mut params = Vec::new();
             for (name, value) in route.names.iter().zip(values.iter()) {
                 match text::decode(value, false) {
                     Some(value) => params.push((name.clone(), value)),
-                    None => return Response::text("Bad Request").status(400),
+                    None => return self.error(400, &*request),
                 }
             }
             request.params = params;
-            return (route.handler)(request);
+            return (route.handler)(&*request);
         }
-        if path_matched {
-            Response::text("Method Not Allowed").status(405)
-        } else {
-            Response::not_found()
+        if allowed.is_empty() {
+            return self.error(404, &*request);
         }
+        if allowed.contains(&"GET") {
+            add_allowed(&mut allowed, "HEAD");
+        }
+        let mut allow = String::new();
+        for name in &allowed {
+            if !allow.is_empty() {
+                allow.push_str(", ");
+            }
+            allow.push_str(name);
+        }
+        self.error(405, &*request).header("Allow", &allow)
+    }
+
+    /// Fang's own response for an error status, or the app's handler for it.
+    fn error(&self, status: u16, request: &Request) -> Response {
+        for (code, handler) in &self.errors {
+            if *code == status {
+                let response = handler(request);
+                return if response.status == 200 { response.status(status) } else { response };
+            }
+        }
+        Response::text(text::reason(status)).status(status)
+    }
+}
+
+impl Default for App {
+    fn default() -> App {
+        App::new()
     }
 }
 
@@ -129,4 +270,10 @@ impl App {
 fn accepts(route: Method, request: Method) -> bool {
     let (route, request) = (method_name(route), method_name(request));
     route == request || (route == "GET" && request == "HEAD")
+}
+
+fn add_allowed(allowed: &mut Vec<&'static str>, name: &'static str) {
+    if !allowed.contains(&name) {
+        allowed.push(name);
+    }
 }

@@ -1,0 +1,85 @@
+//! Static files, like a Flask app's `static` folder.
+
+use crate::response::Response;
+
+/// A folder of files served under a URL prefix.
+pub(crate) struct Files {
+    /// Like `/static`, with no `/` at its end.
+    prefix: String,
+    /// Like `static` or `/srv/site/static`, with no `/` at its end.
+    folder: String,
+}
+
+impl Files {
+    pub(crate) fn new(prefix: &str, folder: &str) -> Files {
+        if !prefix.starts_with('/') {
+            panic!("fang: static prefix {prefix:?} must start with '/'");
+        }
+        Files {
+            prefix: prefix.trim_end_matches('/').to_string(),
+            folder: folder.trim_end_matches('/').to_string(),
+        }
+    }
+
+    /// The response for a decoded path, or `None` if the path isn't under this prefix.
+    pub(crate) fn serve(&self, path: &str) -> Option<Response> {
+        let rest = path.strip_prefix(self.prefix.as_str())?;
+        let rest = rest.strip_prefix("/")?;
+        Some(self.read(rest))
+    }
+
+    fn read(&self, rest: &str) -> Response {
+        let mut file = self.folder.clone();
+        for segment in rest.split('/') {
+            if !is_safe(segment) {
+                return Response::not_found();
+            }
+            file.push('/');
+            file.push_str(segment);
+        }
+        match std::fs::read(file.as_str()) {
+            Ok(bytes) => Response::bytes(content_type(rest), bytes)
+                .header("Cache-Control", "public, max-age=3600")
+                .header("X-Content-Type-Options", "nosniff"),
+            Err(_) => Response::not_found(),
+        }
+    }
+}
+
+/// Whether a segment of a path may name a file in the folder. This leaves out `..`, which would
+/// climb out of it, and hidden files such as `.env` and `.git`.
+pub(crate) fn is_safe(segment: &str) -> bool {
+    !segment.is_empty() && !segment.starts_with('.') && !segment.contains('\\') && !segment.contains('\0')
+}
+
+/// The content type for a file's name, by its extension.
+pub(crate) fn content_type(name: &str) -> &'static str {
+    let extension = match name.rfind('.') {
+        Some(at) => &name[at + 1..],
+        None => "",
+    };
+    match extension.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json",
+        "txt" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "wasm" => "application/wasm",
+        "pdf" => "application/pdf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
+}

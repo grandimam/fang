@@ -2,6 +2,7 @@
 
 use fang_core::request::{Head, Method};
 
+use crate::json::Json;
 use crate::text;
 
 /// An HTTP request.
@@ -14,6 +15,8 @@ use crate::text;
 /// | `request.args.get("page")` | `request.query("page")` |
 /// | `request.headers.get("Accept")` | `request.header("accept")` |
 /// | `request.form.get("name")` | `request.form("name")` |
+/// | `request.get_json()` | `request.json()` |
+/// | `request.cookies.get("session")` | `request.cookie("session")` |
 /// | `request.data` | `request.body()` |
 /// | `request.get_data(as_text=True)` | `request.text()` |
 /// | `request.remote_addr` | `request.remote_addr()` |
@@ -116,6 +119,42 @@ impl Request {
         text::find(&text::parse_pairs(&self.body), name).map(|value| value.to_string())
     }
 
+    /// The body read as JSON, or `None` if it isn't JSON. As in Flask, the request's Content-Type
+    /// has to be `application/json`, or end in `+json`. This also keeps another site's page from
+    /// posting JSON to your app with a plain form, since browsers can't send that type across
+    /// sites without asking your app first.
+    pub fn json(&self) -> Option<Json> {
+        let kind = self.header("content-type").unwrap_or("");
+        let kind = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if kind.as_str() != "application/json" && !kind.ends_with("+json") {
+            return None;
+        }
+        Json::parse(self.text()).ok()
+    }
+
+    /// A cookie that the client sent.
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        for (key, value) in &self.headers {
+            if !key.eq_ignore_ascii_case("cookie") {
+                continue;
+            }
+            for pair in value.split(';') {
+                let pair = pair.trim();
+                if let Some((key, value)) = pair.split_once('=') {
+                    if key.trim() == name {
+                        let value = value.trim();
+                        let value = match value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
+                            Some(inner) => inner,
+                            None => value,
+                        };
+                        return Some(value);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// The body, as bytes.
     pub fn body(&self) -> &[u8] {
         &self.body
@@ -126,9 +165,25 @@ impl Request {
         std::str::from_utf8(&self.body).unwrap_or("")
     }
 
-    /// The client's IP address.
+    /// The client's IP address. Behind a proxy, with `config.behind_proxy` on, it is the one that
+    /// the proxy put last in `X-Forwarded-For`.
     pub fn remote_addr(&self) -> &str {
         &self.remote
+    }
+
+    /// The address that the proxy in front of Fang says the request came from: the last one in
+    /// `X-Forwarded-For`, which that proxy added.
+    pub(crate) fn forwarded_for(&self) -> Option<String> {
+        let mut last = None;
+        for (key, value) in &self.headers {
+            if key.eq_ignore_ascii_case("x-forwarded-for") {
+                last = value.rsplit(',').next().map(|address| address.trim().to_string());
+            }
+        }
+        match last {
+            Some(address) if !address.is_empty() => Some(address),
+            _ => None,
+        }
     }
 }
 
