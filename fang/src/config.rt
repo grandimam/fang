@@ -1,0 +1,61 @@
+//! The server's settings: Flask's `app.config`, as fields with defaults that suit production.
+
+/// How the server runs. Change a field before `app.run`:
+///
+/// ```
+/// let mut app = App::new();
+/// app.config.workers = 128;
+/// app.config.max_body = 1024 * 1024;
+/// app.run("0.0.0.0:8000");
+/// ```
+pub struct Config {
+    /// Threads that answer requests. Each serves one connection at a time, so this is how many
+    /// clients Fang serves at once. Handlers that wait on a database want more.
+    pub workers: usize,
+    /// Connections that may wait for a free worker. Fang answers any more with 503 at once,
+    /// instead of letting them pile up.
+    pub backlog: usize,
+    /// The largest request head, in bytes. Fang answers a bigger one with 431.
+    pub max_head: usize,
+    /// The largest request body, in bytes, like Flask's `MAX_CONTENT_LENGTH`. Fang answers a
+    /// bigger one with 413, before reading it.
+    pub max_body: usize,
+    /// How long a client may take to send a request's head, and to send or take each part of a
+    /// body or a response. A client that sends its head too slowly gets 408.
+    pub timeout_seconds: u64,
+    /// How long a connection may sit idle between requests. 0 closes it after each response.
+    pub keep_alive_seconds: u64,
+    /// The most requests on one connection, after which Fang closes it.
+    pub max_requests_per_connection: usize,
+    /// Once Fang is told to stop, how long it lets requests in progress finish.
+    pub shutdown_seconds: u64,
+    /// Whether to print a line for each request.
+    pub log_requests: bool,
+    /// Whether `request.remote_addr()` should come from the `X-Forwarded-For` header that a proxy
+    /// adds. Turn it on only behind a proxy that you run, which sets that header: otherwise any
+    /// client could claim any address.
+    pub behind_proxy: bool,
+}
+
+impl Config {
+    pub fn new() -> Config {
+        Config {
+            workers: 64,
+            backlog: 1024,
+            max_head: 16 * 1024,
+            max_body: 16 * 1024 * 1024,
+            timeout_seconds: 10,
+            keep_alive_seconds: 5,
+            max_requests_per_connection: 1000,
+            shutdown_seconds: 10,
+            log_requests: true,
+            behind_proxy: false,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config::new()
+    }
+}
