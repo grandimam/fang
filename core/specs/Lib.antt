@@ -5,15 +5,16 @@ pub mod Wire
 
 pub from Wire use *
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Wire use
     Field, Head, Parser, Phase, after_head, after_line, after_value, at_field, before_value,
     content_length, done, every, failed, feed, field, finish, framing, framing_from, head_with,
     in_method, in_name, in_target, in_value, in_version, is_done, is_tchar, is_value_byte, lower,
-    method_of, parse_length, same, start, step, step_at, transfer_encoding
-from native.Bool use eqb
+    method_of, parse_length, same, start, step, step_at, transfer_encoding,
+    Piece, bind_from, decimal, decimal_by, literal, param, same_lower
+from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from native.List use take
+from native.List use length, take
 from std.List use ◌++◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
@@ -121,3 +122,47 @@ feed_is_clean p (c ∷ rest) h = grind (feed_is_clean (step p c) rest (step_at_i
 pub accepted_is_clean : (bytes : List ℕ) (h : Head)
     → finish (feed start bytes) ≡ some h → every_field is_clean h.fields ≡ true
 accepted_is_clean bytes h accepted = grind (feed_is_clean start bytes (refl, refl, refl))
+
+-- ---- Lemmas for the code's proofs
+
+pub decimal_any_fuel : (fuel other n : ℕ) → n ≤ fuel → n ≤ other → decimal_by fuel n ≡ decimal_by other n
+decimal_any_fuel zero zero _ _ _ = refl
+decimal_any_fuel zero (suc other) n enough _ = let none : n ≡ 0 = omega in rw none
+decimal_any_fuel (suc fuel) zero n _ also = let none : n ≡ 0 = omega in rw none
+decimal_any_fuel (suc fuel) (suc other) n enough also =
+    ap (λ d. cond (ltb n 10) [] d ++ [ 48 + n % 10 ])
+      (decimal_any_fuel fuel other (n / 10) (omega) (omega))
+
+-- What `push_decimal` does, a digit at a time.
+pub decimal_small : (n : ℕ) → n < 10 → decimal n ≡ [ 48 + n ]
+decimal_small zero _ = refl
+decimal_small (suc m) small = grind
+
+pub decimal_large : (n : ℕ) → 10 ≤ n → decimal n ≡ decimal (n / 10) ++ [ 48 + n % 10 ]
+decimal_large zero large = absurd omega
+decimal_large (suc m) large =
+    let fuel = decimal_any_fuel m (suc m / 10) (suc m / 10) (omega) (omega) in
+    grind (fuel)
+
+pub differ_not_same : (a b : List ℕ) → length a ≢ length b → same a b ≡ false
+differ_not_same [] [] differ = absurd (differ refl)
+differ_not_same [] (_ ∷ _) _ = refl
+differ_not_same (_ ∷ _) [] _ = refl
+differ_not_same (x ∷ xs) (y ∷ ys) differ = grind (differ_not_same xs ys (λ e. differ (ap suc e)))
+
+pub differ_not_same_lower : (a b : List ℕ) → length a ≢ length b → same_lower a b ≡ false
+differ_not_same_lower [] [] differ = absurd (differ refl)
+differ_not_same_lower [] (_ ∷ _) _ = refl
+differ_not_same_lower (_ ∷ _) [] _ = refl
+differ_not_same_lower (x ∷ xs) (y ∷ ys) differ =
+    grind (differ_not_same_lower xs ys (λ e. differ (ap suc e)))
+
+pub differ_not_bound : (values : List (List ℕ)) (pieces : List Piece) (segments : List (List ℕ))
+    → length pieces ≢ length segments → bind_from values pieces segments ≡ none
+differ_not_bound _ [] [] differ = absurd (differ refl)
+differ_not_bound _ [] (_ ∷ _) _ = refl
+differ_not_bound _ (_ ∷ _) [] _ = refl
+differ_not_bound values (literal w ∷ pieces) (s ∷ rest) differ =
+    grind (differ_not_bound values pieces rest (λ e. differ (ap suc e)))
+differ_not_bound values (param n ∷ pieces) (s ∷ rest) differ =
+    grind (differ_not_bound (values ++ [ s ]) pieces rest (λ e. differ (ap suc e)))
