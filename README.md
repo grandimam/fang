@@ -1,6 +1,6 @@
 # Fang
 
-A web framework for [Rattle](../rattle) in the spirit of Flask, whose HTTP parser comes with proofs.
+A web framework for Rattle in the spirit of Flask, whose HTTP parser comes with proofs.
 
 ```rust
 use fang::{App, Json, Request, Response};
@@ -47,7 +47,7 @@ contracts have never been compiled. The first build will print open goals, which
 ## Building
 
 You need x86-64 Linux, a checkout of Rattle beside this one (as `../rattle`), and its compiler
-[built from source](../rattle/rattle/README.md#building-from-source).
+built from source, as Rattle's own README explains.
 
 ```sh
 bazel run //examples/hello:hello_unproved   # the example app, with no proofs checked
