@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The app, with every proof checked: the core's contracts, and the memory safety of the rest.
+rattle_binary(
+    name = "hello",
+    deps = [
+        "//core:fang_core",
+        "//fang",
+        "@rattle//library/std",
+    ],
+)
+
+# The same app with no proofs checked, which builds in seconds, for trying changes.
+rattle_binary(
+    name = "hello_unproved",
+    proved = False,
+    deps = [
+        "//core:fang_core",
+        "//fang",
+        "@rattle//library/std",
+    ],
+)
