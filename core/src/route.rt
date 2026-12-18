@@ -1,0 +1,94 @@
+//! Matching a request's path against a route such as `/users/{id}`.
+
+use core::marker::Model;
+use core::mem;
+
+use crate::bytes::same;
+
+/// A segment of a route: a word that the path must have there, or a `{name}` that takes any
+/// segment but an empty one.
+#[derive(Drop)]
+pub enum Piece {
+    Literal(Vec<u8>),
+    Param(Vec<u8>),
+}
+
+impl Model for Piece {
+    ghost Value = { specs.Piece };
+    ghost Literal = { λ word. specs.Piece.literal word };
+    ghost Param = { λ name. specs.Piece.param name };
+}
+
+/// The pieces of a route such as `/users/{id}`, or `None` unless it starts with a slash.
+pub fn compile(route: &[u8]) -> Option<Vec<Piece>> {
+    if route.is_empty() || route[0] != b'/' {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    for segment in segments(route) {
+        pieces.push(piece_of(segment));
+    }
+    Some(pieces)
+}
+
+fn piece_of(segment: Vec<u8>) -> Piece {
+    let bytes = segment.as_slice();
+    let n = bytes.len();
+    if n >= 3 && bytes[0] == b'{' && bytes[n - 1] == b'}' {
+        let mut name = Vec::new();
+        name.extend_from_slice(&bytes[1..n - 1]);
+        return Piece::Param(name);
+    }
+    Piece::Literal(segment)
+}
+
+/// The values of the route's parameters, in order, if the path matches it.
+pub fn capture(pieces: &[Piece], path: &[u8]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.capture pieces.now path.now }
+{
+    bind(pieces, segments(path))
+}
+
+/// What lies between a path's slashes: `/users/42` has ``, `users` and `42`.
+pub fn segments(path: &[u8]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.segments path.now }
+{
+    let mut done = Vec::new();
+    let mut current = Vec::new();
+    for &c in path {
+        if c == b'/' {
+            done.push(mem::replace(&mut current, Vec::new()));
+        } else {
+            current.push(c);
+        }
+    }
+    done.push(current);
+    done
+}
+
+fn bind(pieces: &[Piece], segments: Vec<Vec<u8>>) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ specs.bind_from [] pieces.now segments }
+{
+    if pieces.len() != segments.len() {
+        return None;
+    }
+    let mut values = Vec::new();
+    let mut i = 0;
+    for segment in segments {
+        match &pieces[i] {
+            Piece::Literal(word) => {
+                if !same(word.as_slice(), segment.as_slice()) {
+                    return None;
+                }
+            }
+            Piece::Param(_) => {
+                if segment.is_empty() {
+                    return None;
+                }
+                values.push(segment);
+            }
+        }
+        i += 1;
+    }
+    Some(values)
+}
