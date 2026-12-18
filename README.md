@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.svg" width="150" alt="Fang's logo: two fangs and a drop of venom">
+  <img src="docs/logo.svg" width="150" alt="Fang's logo: a viper's head with two fangs and a drop of venom">
 </p>
 
 <h1 align="center">Fang</h1>

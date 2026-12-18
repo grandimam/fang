@@ -1,29 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Fang">
   <defs>
-    <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#1D4032"/>
-      <stop offset="1" stop-color="#08130E"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#173D2C"/>
+      <stop offset="1" stop-color="#07130D"/>
     </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.18" r="0.7">
+      <stop offset="0" stop-color="#A3E635" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#A3E635" stop-opacity="0"/>
+    </radialGradient>
     <linearGradient id="venom" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#E4FBB0"/>
-      <stop offset="1" stop-color="#7CC414"/>
+      <stop offset="0" stop-color="#ECFCCB"/>
+      <stop offset="0.45" stop-color="#A3E635"/>
+      <stop offset="1" stop-color="#4D7C0F"/>
     </linearGradient>
-    <linearGradient id="left" x1="0" y1="0" x2="1" y2="0">
+    <linearGradient id="bone" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#D3DECB"/>
+      <stop offset="1" stop-color="#C9D6BF"/>
     </linearGradient>
-    <linearGradient id="right" x1="1" y1="0" x2="0" y2="0">
+    <linearGradient id="boneR" x1="1" y1="0" x2="0" y2="0">
       <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#D3DECB"/>
+      <stop offset="1" stop-color="#C9D6BF"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="60" fill="url(#badge)"/>
-  <rect x="8.5" y="8.5" width="239" height="239" rx="59.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
-  <!-- The upper jaw, arched -->
-  <path d="M40 92 C60 58 196 58 216 92 L206 104 C182 80 74 80 50 104 Z" fill="url(#venom)"/>
-  <!-- The fangs: broad at the jaw, curving in to needle tips -->
-  <path d="M68 90 C80 85 94 83 106 83 C104 124 108 162 112 200 C92 176 72 140 68 90 Z" fill="url(#left)"/>
-  <path d="M188 90 C176 85 162 83 150 83 C152 124 148 162 144 200 C164 176 184 140 188 90 Z" fill="url(#right)"/>
-  <!-- A drop of venom, falling from one tip -->
-  <path d="M144 208 C150 217 153 222 153 226 A9 9 0 0 1 135 226 C135 222 138 217 144 208 Z" fill="url(#venom)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glow)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="55.5" fill="none" stroke="#ECFCCB" stroke-opacity="0.10"/>
+  <path d="M128 40 C172 40 214 66 218 104 C220 118 210 126 196 124 C172 120 150 118 128 118 C106 118 84 120 60 124 C46 126 36 118 38 104 C42 66 84 40 128 40 Z" fill="url(#venom)"/>
+  <path d="M84 82 C92 74 106 74 112 82 C106 90 92 90 84 82 Z" fill="#07130D"/>
+  <path d="M172 82 C164 74 150 74 144 82 C150 90 164 90 172 82 Z" fill="#07130D"/>
+  <rect x="96" y="76" width="4" height="12" rx="2" fill="#D9F99D"/>
+  <rect x="156" y="76" width="4" height="12" rx="2" fill="#D9F99D"/>
+  <path d="M74 122 C84 120 96 119 106 119 C104 152 104 180 108 206 C92 186 78 158 74 122 Z" fill="url(#bone)"/>
+  <path d="M182 122 C172 120 160 119 150 119 C152 152 152 180 148 206 C164 186 178 158 182 122 Z" fill="url(#boneR)"/>
+  <path d="M108 214 C113 221 116 225 116 229 A8 8 0 0 1 100 229 C100 225 103 221 108 214 Z" fill="#A3E635"/>
 </svg>
