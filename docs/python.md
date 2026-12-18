@@ -69,11 +69,28 @@ the function's arguments.
 | `@app.post`, `put`, `patch`, `delete` | `app.post`, `put`, `patch`, `delete` |
 | `@app.route("/path", methods=["OPTIONS"])` | `app.route("OPTIONS", "/path", handler);` |
 | `"/users/<id>"` | `"/users/{id}"` |
+| `@app.before_request` | `app.before_request(check_token);` |
+| `@app.after_request` | `app.after_request(add_headers);` |
+| `@app.errorhandler(404)` | `app.error_handler(404, not_found_page);` |
+| `Flask(static_folder="static")` | `app.static_files("/static", "static");` |
+| `app.config["MAX_CONTENT_LENGTH"] = n` | `app.config.max_body = n;` |
 | `app.run(port=8000)` | `app.run("127.0.0.1:8000");` |
 | `app.test_client().get("/users/1")` | `app.handle(Request::new("GET", "/users/1"))` |
 
 Like Flask, a GET route also answers HEAD, a path that matches with the wrong method gets 405, and
 any other path gets 404.
+
+A `before_request` hook returns `Option<Response>`: `None` to go on to the route, or
+`Some(response)` to answer at once, such as with a 401:
+
+```rust
+fn check_token(request: &Request) -> Option<Response> {
+    match request.header("authorization") {
+        Some("Bearer secret") => None,
+        _ => Some(Response::text("Unauthorized").status(401)),
+    }
+}
+```
 
 ## The request
 
@@ -87,7 +104,21 @@ any other path gets 404.
 | `request.form.get("name")` | `request.form("name")` | `Some(String)` or `None` |
 | `request.data` | `request.body()` | Bytes |
 | `request.get_data(as_text=True)` | `request.text()` | `""` if it isn't UTF-8 |
+| `request.get_json()` | `request.json()` | `Some(Json)`, or `None` if it isn't JSON |
+| `request.cookies.get("session")` | `request.cookie("session")` | `Some("abc")` or `None` |
 | `request.remote_addr` | `request.remote_addr()` | `"127.0.0.1"` |
+
+`request.json()` gives a `Json`, which you read as you would a dict:
+
+```rust
+let data = match request.json() {
+    Some(data) => data,
+    None => return Response::text("Send JSON").status(400),
+};
+let name = data.get_str("name").unwrap_or("anonymous");   // data.get("name", "anonymous")
+let age = data.get_i64("age");                            // Some(36), or None
+let tags = data.get("tags").and_then(|tags| tags.as_list());
+```
 
 ## The response
 
@@ -100,6 +131,9 @@ any other path gets 404.
 | `resp.headers["X-Id"] = "7"` | `Response::text("...").header("X-Id", "7")` |
 | `return redirect("/login")` | `Response::redirect("/login")` |
 | `abort(404)` | `return Response::not_found();` |
+| `resp.set_cookie("theme", "dark")` | `.cookie("theme", "dark")` |
+| `resp.set_cookie("sid", v, max_age=3600, secure=True)` | `.set_cookie(Cookie::new("sid", v).max_age(3600).secure())` |
+| `resp.delete_cookie("theme")` | `.delete_cookie("theme")` |
 
 Fang writes `Content-Length` itself and ignores yours. A header with a line break in it, or any
 other character that could break the response, is left out.
@@ -134,8 +168,22 @@ let page: u32 = match request.query("page").unwrap_or("1").parse() {
 call `.unwrap()` on a value that might be missing: in Rattle a panic doesn't become a 500, it stops
 the whole process. Use `match`, `unwrap_or` or an early `return` instead.
 
-**Handlers are plain functions.** A handler is a `fn`, and can't capture variables as a Python
-closure can. Shared state, such as a database pool, is not supported yet.
+**Shared state goes in a closure.** A handler can be a closure, which takes what it needs with
+`move`. To share something between handlers and the threads that run them, wrap it in an `Arc`,
+and anything that changes in a `Mutex` too:
+
+```rust
+let visits = Arc::new(Mutex::new(0));
+let counter = Arc::clone(&visits);
+app.get("/visits", move |_request| {
+    let mut count = counter.lock().unwrap();   // never fails in Rattle
+    *count += 1;
+    Response::text(format!("{count} visits"))
+});
+```
+
+Each handler runs on one of many threads at once, as in a threaded Flask app, which is why Rattle
+asks for the `Arc` and the `Mutex`.
 
 **It compiles first.** `bazel run //examples/hello:hello_unproved` builds and runs an app in
 seconds. Leave off `_unproved` to check every proof as well, which takes longer.
