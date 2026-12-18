@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The framework that apps use: routes, requests, responses and the server.
+rattle_library(
+    name = "fang",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core:fang_core",
+        "@rattle//library/std",
+    ],
+)
