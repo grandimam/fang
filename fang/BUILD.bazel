@@ -1,4 +1,4 @@
-load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 # The framework that apps use: routes, requests, responses and the server.
 rattle_library(
@@ -8,4 +8,10 @@ rattle_library(
         "//core:fang_core",
         "@rattle//library/std",
     ],
+)
+
+rattle_test(
+    name = "fang_test",
+    size = "small",
+    crate = ":fang",
 )

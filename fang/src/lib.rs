@@ -26,6 +26,9 @@ mod response;
 mod server;
 mod text;
 
+#[cfg(test)]
+mod tests;
+
 pub use app::{App, Handler};
 pub use json::Json;
 pub use request::Request;
