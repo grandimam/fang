@@ -1,0 +1,7 @@
+# GitHub's language detector doesn't know Rattle. It reads .rs files as Rust, though Fang's are
+# Rattle's Rust dialect, built by Rattle's compiler, and it reads the Bazel files as Starlark.
+# So none of them count toward the language bar.
+*.rs linguist-detectable=false
+*.rt linguist-detectable=false
+*.antt linguist-detectable=false
+*.bazel linguist-detectable=false
