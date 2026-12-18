@@ -6,6 +6,8 @@
 //!     curl -d name=Grace localhost:8000/users
 //!     curl -d 'any text' localhost:8000/echo
 
+#![dialect(Rust)]
+
 use fang::{App, Json, Request, Response};
 
 fn index(_request: &Request) -> Response {

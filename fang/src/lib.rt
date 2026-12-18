@@ -19,6 +19,8 @@
 //! header that holds CR, LF or NUL. It also writes every response, with one Content-Length that is
 //! always the body's.
 
+#![dialect(Rust)]
+
 mod app;
 mod json;
 mod request;
