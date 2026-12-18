@@ -1,0 +1,69 @@
+-- Requests that the spec reads, and responses that it writes. Each holds by computation alone.
+
+from Rattle.fang_core.specs use
+    capture, decimal, feed, field, finish, get, head_parts, literal, param, render, start, used, Piece
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+from Prim.Native.Nat use ℕ
+
+abbrev ok : List ℕ
+ok = [ 71, 69, 84, 32, 47, 117, 115, 101, 114, 115, 47, 52, 50, 63, 120, 61, 49, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 58, 32, 32, 101, 120, 97, 109, 112, 108, 101, 46, 99, 111, 109, 32, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101, 110, 103, 116, 104, 58, 32, 53, 13, 10, 88, 45, 69, 109, 112, 116, 121, 58, 13, 10, 13, 10, 104, 101, 108, 108, 111 ]
+
+abbrev route : List Piece
+route = [ literal [], literal [ 117, 115, 101, 114, 115 ], param [ 105, 100 ] ]
+
+reads_a_request : finish (feed start ok) ≡ some (head_parts get [ 47, 117, 115, 101, 114, 115, 47, 52, 50, 63, 120, 61, 49 ] [ field [ 104, 111, 115, 116 ] [ 101, 120, 97, 109, 112, 108, 101, 46, 99, 111, 109 ], field [ 99, 111, 110, 116, 101, 110, 116, 45, 108, 101, 110, 103, 116, 104 ] [ 53 ], field [ 120, 45, 101, 109, 112, 116, 121 ] [] ] 5)
+reads_a_request = refl
+
+stops_at_the_body : used start ok ≡ 80
+stops_at_the_body = refl
+
+refuses_two_lengths : finish (feed start [ 80, 79, 83, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101, 110, 103, 116, 104, 58, 32, 53, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101, 110, 103, 116, 104, 58, 32, 53, 13, 10, 13, 10 ]) ≡ none
+refuses_two_lengths = refl
+
+refuses_chunks : finish (feed start [ 80, 79, 83, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 84, 114, 97, 110, 115, 102, 101, 114, 45, 69, 110, 99, 111, 100, 105, 110, 103, 58, 32, 99, 104, 117, 110, 107, 101, 100, 13, 10, 13, 10 ]) ≡ none
+refuses_chunks = refl
+
+refuses_a_bare_lf : finish (feed start [ 71, 69, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 10, 72, 111, 115, 116, 58, 32, 97, 13, 10, 13, 10 ]) ≡ none
+refuses_a_bare_lf = refl
+
+refuses_a_blank_before_a_colon : finish (feed start [ 71, 69, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 32, 58, 32, 97, 13, 10, 13, 10 ]) ≡ none
+refuses_a_blank_before_a_colon = refl
+
+refuses_a_folded_line : finish (feed start [ 71, 69, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 88, 58, 32, 97, 13, 10, 32, 98, 13, 10, 13, 10 ]) ≡ none
+refuses_a_folded_line = refl
+
+refuses_a_signed_length : finish (feed start [ 80, 79, 83, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101, 110, 103, 116, 104, 58, 32, 43, 53, 13, 10, 13, 10 ]) ≡ none
+refuses_a_signed_length = refl
+
+refuses_an_unknown_method : finish (feed start [ 66, 82, 69, 87, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]) ≡ none
+refuses_an_unknown_method = refl
+
+refuses_another_version : finish (feed start [ 71, 69, 84, 32, 47, 32, 72, 84, 84, 80, 47, 50, 46, 48, 13, 10, 13, 10 ]) ≡ none
+refuses_another_version = refl
+
+refuses_an_absolute_target : finish (feed start [ 71, 69, 84, 32, 104, 116, 116, 112, 58, 47, 47, 97, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]) ≡ none
+refuses_an_absolute_target = refl
+
+refuses_a_nul : finish (feed start [ 71, 69, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 88, 58, 32, 97, 0, 98, 13, 10, 13, 10 ]) ≡ none
+refuses_a_nul = refl
+
+matches_a_route : capture route [ 47, 117, 115, 101, 114, 115, 47, 52, 50 ] ≡ some [ [ 52, 50 ] ]
+matches_a_route = refl
+
+needs_a_value : capture route [ 47, 117, 115, 101, 114, 115, 47 ] ≡ none
+needs_a_value = refl
+
+needs_every_segment : capture route [ 47, 117, 115, 101, 114, 115, 47, 52, 50, 47, 112, 111, 115, 116, 115 ] ≡ none
+needs_every_segment = refl
+
+writes_a_response : render 201 [ 67, 114, 101, 97, 116, 101, 100 ] [ field [ 88, 45, 73, 100 ] [ 55 ], field [ 67, 111, 110, 116, 101, 110, 116, 45, 76, 101, 110, 103, 116, 104 ] [ 57, 57, 57 ], field [ 88, 45, 66, 97, 100 ] [ 97, 13, 10, 98 ], field [ 88, 45, 80, 97, 100 ] [ 32, 97 ] ] [ 104, 105 ] ≡ [ 72, 84, 84, 80, 47, 49, 46, 49, 32, 50, 48, 49, 32, 67, 114, 101, 97, 116, 101, 100, 13, 10, 88, 45, 73, 100, 58, 32, 55, 13, 10, 99, 111, 110, 116, 101, 110, 116, 45, 108, 101, 110, 103, 116, 104, 58, 32, 50, 13, 10, 13, 10, 104, 105 ]
+writes_a_response = refl
+
+fixes_a_bad_status : render 42 [ 79, 100, 100 ] [] [] ≡ [ 72, 84, 84, 80, 47, 49, 46, 49, 32, 53, 48, 48, 32, 79, 100, 100, 13, 10, 99, 111, 110, 116, 101, 110, 116, 45, 108, 101, 110, 103, 116, 104, 58, 32, 48, 13, 10, 13, 10 ]
+fixes_a_bad_status = refl
+
+writes_long_numbers : decimal 1234567 ≡ [ 49, 50, 51, 52, 53, 54, 55 ]
+writes_long_numbers = refl
+

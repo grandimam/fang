@@ -1,0 +1,10 @@
+{
+  "name": "fang_examples",
+  "src": ".",
+  "mounts": {
+    "Rattle.fang_core.specs": "..",
+    "native": "../../../rattle/antt/lib/native",
+    "std": "../../../rattle/antt/lib"
+  },
+  "native-extensions": ["nat"]
+}
