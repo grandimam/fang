@@ -1,0 +1,392 @@
+//! Reading a request's head, a byte at a time.
+//!
+//! A `Parser` takes bytes as they arrive, and stops where the head ends. `finish` then gives the
+//! `Head`, or `None` if the request is malformed or the length of its body is in any doubt. Each
+//! step is the twin of `specs.step`, so the spec's theorems hold of what this code accepts.
+
+use core::marker::Model;
+use core::mem;
+
+use crate::bytes::{
+    is_blank, is_digit, is_tchar, is_target_byte, is_value_byte, lower, same,
+};
+
+/// The methods that Fang routes.
+#[derive(Clone, Copy)]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Options,
+}
+
+impl Model for Method {
+    ghost Value = { specs.Method };
+    ghost Get = { specs.Method.get };
+    ghost Head = { specs.Method.head };
+    ghost Post = { specs.Method.post };
+    ghost Put = { specs.Method.put };
+    ghost Patch = { specs.Method.patch };
+    ghost Delete = { specs.Method.delete };
+    ghost Options = { specs.Method.options };
+}
+
+/// One header of a request: its name in lowercase, and its value without blanks at either end.
+#[derive(Drop)]
+pub struct Field {
+    pub name: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+impl Model for Field {
+    ghost Value = { specs.Field };
+    ghost Field = { λ name value. specs.field name value };
+}
+
+/// A request's head: all that comes before its body.
+#[derive(Drop)]
+pub struct Head {
+    pub method: Method,
+    /// The path and the query, as sent, such as `/users/42?page=2`.
+    pub target: Vec<u8>,
+    pub fields: Vec<Field>,
+    /// How many bytes of body follow the head.
+    pub body_length: usize,
+}
+
+impl Model for Head {
+    ghost Value = { specs.Head };
+    ghost Head = {
+        λ method target fields body_length. specs.head_parts method target fields body_length
+    };
+}
+
+/// Where the parser is in the head.
+#[derive(Clone, Copy)]
+enum Phase {
+    InMethod,
+    InTarget,
+    InVersion,
+    AfterLine,
+    AtField,
+    InName,
+    BeforeValue,
+    InValue,
+    AfterValue,
+    AfterHead,
+    Done,
+    Failed,
+}
+
+impl Model for Phase {
+    ghost Value = { specs.Phase };
+    ghost InMethod = { specs.Phase.in_method };
+    ghost InTarget = { specs.Phase.in_target };
+    ghost InVersion = { specs.Phase.in_version };
+    ghost AfterLine = { specs.Phase.after_line };
+    ghost AtField = { specs.Phase.at_field };
+    ghost InName = { specs.Phase.in_name };
+    ghost BeforeValue = { specs.Phase.before_value };
+    ghost InValue = { specs.Phase.in_value };
+    ghost AfterValue = { specs.Phase.after_value };
+    ghost AfterHead = { specs.Phase.after_head };
+    ghost Done = { specs.Phase.done };
+    ghost Failed = { specs.Phase.failed };
+}
+
+/// What has been read of a request's head.
+#[derive(Drop)]
+pub struct Parser {
+    phase: Phase,
+    method: Vec<u8>,
+    target: Vec<u8>,
+    version: Vec<u8>,
+    fields: Vec<Field>,
+    name: Vec<u8>,
+    value: Vec<u8>,
+    /// How much of `value` comes before its trailing blanks.
+    kept: usize,
+}
+
+impl Model for Parser {
+    ghost Value = { specs.Parser };
+    ghost Parser = {
+        λ phase method target version fields name value kept.
+            specs.parser phase method target version fields name value kept
+    };
+}
+
+impl Parser {
+    /// A parser at the start of a request.
+    pub fn new() -> Parser
+        ensures { result ≡ specs.start }
+    {
+        Parser {
+            phase: Phase::InMethod,
+            method: Vec::new(),
+            target: Vec::new(),
+            version: Vec::new(),
+            fields: Vec::new(),
+            name: Vec::new(),
+            value: Vec::new(),
+            kept: 0,
+        }
+    }
+
+    /// Whether the head has ended or failed. Either way, the parser takes no more bytes.
+    pub fn is_settled(&self) -> bool
+        ensures { result ≡ specs.is_settled self.now.phase }
+    {
+        match self.phase {
+            Phase::Done => true,
+            Phase::Failed => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the head has failed, so that more bytes can't help.
+    pub fn has_failed(&self) -> bool {
+        match self.phase {
+            Phase::Failed => true,
+            _ => false,
+        }
+    }
+
+    /// Takes bytes until the head ends or fails, and says how many it took. Those that it leaves
+    /// begin the body.
+    pub fn feed(&mut self, bytes: &[u8]) -> usize
+        ensures state { self.new ≡ specs.feed self.old bytes.now }
+        ensures taken { result ≡ specs.used self.old bytes.now }
+    {
+        let mut taken = 0;
+        for &byte in bytes {
+            if self.is_settled() {
+                return taken;
+            }
+            self.push(byte);
+            taken += 1;
+        }
+        taken
+    }
+
+    /// Takes one byte. Each line ends in CR LF, and a bare LF, a blank before a colon, a folded
+    /// line or a control byte fails the request.
+    pub fn push(&mut self, byte: u8)
+        ensures { self.new ≡ specs.step self.old byte }
+    {
+        match self.phase {
+            Phase::InMethod => {
+                if byte == b' ' {
+                    self.phase = if self.method.is_empty() { Phase::Failed } else { Phase::InTarget };
+                } else if is_tchar(byte) {
+                    self.method.push(byte);
+                } else {
+                    self.phase = Phase::Failed;
+                }
+            }
+            Phase::InTarget => {
+                if byte == b' ' {
+                    self.phase = if self.target.is_empty() { Phase::Failed } else { Phase::InVersion };
+                } else if is_target_byte(byte) {
+                    self.target.push(byte);
+                } else {
+                    self.phase = Phase::Failed;
+                }
+            }
+            Phase::InVersion => {
+                if byte == b'\r' {
+                    self.phase = Phase::AfterLine;
+                } else if is_target_byte(byte) {
+                    self.version.push(byte);
+                } else {
+                    self.phase = Phase::Failed;
+                }
+            }
+            Phase::AfterLine => {
+                self.phase = if byte == b'\n' { Phase::AtField } else { Phase::Failed };
+            }
+            Phase::AtField => {
+                if byte == b'\r' {
+                    self.phase = Phase::AfterHead;
+                } else if is_tchar(byte) {
+                    self.phase = Phase::InName;
+                    self.name.push(lower(byte));
+                } else {
+                    self.phase = Phase::Failed;
+                }
+            }
+            Phase::InName => {
+                if byte == b':' {
+                    self.phase = Phase::BeforeValue;
+                } else if is_tchar(byte) {
+                    self.name.push(lower(byte));
+                } else {
+                    self.phase = Phase::Failed;
+                }
+            }
+            Phase::BeforeValue => {
+                if is_blank(byte) {
+                    // A blank before the value is no part of it.
+                } else if byte == b'\r' {
+                    self.phase = Phase::AfterValue;
+                } else if is_value_byte(byte) {
+                    self.phase = Phase::InValue;
+                    self.value.push(byte);
+                    self.kept = self.value.len();
+                } else {
+                    self.phase = Phase::Failed;
+                }
+            }
+            Phase::InValue => {
+                if byte == b'\r' {
+                    self.phase = Phase::AfterValue;
+                } else if is_blank(byte) {
+                    // Kept only if more of the value follows.
+                    self.value.push(byte);
+                } else if is_value_byte(byte) {
+                    self.value.push(byte);
+                    self.kept = self.value.len();
+                } else {
+                    self.phase = Phase::Failed;
+                }
+            }
+            Phase::AfterValue => {
+                if byte == b'\n' {
+                    let name = mem::replace(&mut self.name, Vec::new());
+                    let mut value = mem::replace(&mut self.value, Vec::new());
+                    value.truncate(self.kept);
+                    self.fields.push(Field { name, value });
+                    self.kept = 0;
+                    self.phase = Phase::AtField;
+                } else {
+                    self.phase = Phase::Failed;
+                }
+            }
+            Phase::AfterHead => {
+                self.phase = if byte == b'\n' { Phase::Done } else { Phase::Failed };
+            }
+            Phase::Done => {}
+            Phase::Failed => {}
+        }
+    }
+
+    /// The head, if it ended well: a method that Fang knows, HTTP/1.1 or 1.0, a target that
+    /// starts with a slash, and a body whose length is beyond doubt.
+    pub fn finish(self) -> Option<Head>
+        ensures { result ≡ specs.finish self }
+    {
+        if !is_done(self.phase) {
+            return None;
+        }
+        let method = match method_of(self.method.as_slice()) {
+            Some(method) => method,
+            None => return None,
+        };
+        if !(is_version(self.version.as_slice()) && is_origin(self.target.as_slice())) {
+            return None;
+        }
+        let body_length = match framing(self.fields.as_slice()) {
+            Some(length) => length,
+            None => return None,
+        };
+        let Parser { phase: _, method: _, target, version: _, fields, name: _, value: _, kept: _ } = self;
+        Some(Head { method, target, fields, body_length })
+    }
+}
+
+fn is_done(phase: Phase) -> bool
+    ensures { result ≡ specs.is_done phase }
+{
+    match phase {
+        Phase::Done => true,
+        _ => false,
+    }
+}
+
+fn method_of(word: &[u8]) -> Option<Method>
+    ensures { result ≡ specs.method_of word.now }
+{
+    if same(word, b"GET") {
+        return Some(Method::Get);
+    }
+    if same(word, b"HEAD") {
+        return Some(Method::Head);
+    }
+    if same(word, b"POST") {
+        return Some(Method::Post);
+    }
+    if same(word, b"PUT") {
+        return Some(Method::Put);
+    }
+    if same(word, b"PATCH") {
+        return Some(Method::Patch);
+    }
+    if same(word, b"DELETE") {
+        return Some(Method::Delete);
+    }
+    if same(word, b"OPTIONS") {
+        return Some(Method::Options);
+    }
+    None
+}
+
+fn is_version(version: &[u8]) -> bool
+    ensures { result ≡ specs.is_version version.now }
+{
+    same(version, b"HTTP/1.1") || same(version, b"HTTP/1.0")
+}
+
+/// Whether the target is in origin form, the only one that Fang serves.
+fn is_origin(target: &[u8]) -> bool
+    ensures { result ≡ specs.is_origin target.now }
+{
+    if target.is_empty() {
+        return false;
+    }
+    target[0] == b'/'
+}
+
+/// The body's length, if the fields leave no doubt of it: Content-Length at most once, with
+/// digits only, and no Transfer-Encoding.
+fn framing(fields: &[Field]) -> Option<usize>
+    ensures { result ≡ specs.framing fields.now }
+{
+    let mut seen: Option<usize> = None;
+    for field in fields {
+        if same(field.name.as_slice(), b"content-length") {
+            if seen.is_some() {
+                return None;
+            }
+            match parse_length(field.value.as_slice()) {
+                Some(length) => seen = Some(length),
+                None => return None,
+            }
+        } else if same(field.name.as_slice(), b"transfer-encoding") {
+            return None;
+        }
+    }
+    match seen {
+        Some(length) => Some(length),
+        None => Some(0),
+    }
+}
+
+/// A Content-Length's value. It stays below 10^13, so it can't overflow.
+fn parse_length(value: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.parse_length value.now }
+{
+    if value.is_empty() {
+        return None;
+    }
+    let mut n: usize = 0;
+    for &c in value {
+        if !(is_digit(c) && n <= 1_000_000_000_000) {
+            return None;
+        }
+        n = n * 10 + (c - b'0') as usize;
+    }
+    Some(n)
+}
