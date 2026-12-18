@@ -67,8 +67,9 @@ and your server runs both. Bugs of this kind have been found in many popular ser
 start a new header of their own, such as one that sets a cookie.
 
 Tests catch the cases that someone thought of. A **proof** covers every input there could ever be,
-however strange or hostile. Fang's rules for reading requests are written down precisely, and a
-proof checker has verified that:
+however strange or hostile. Fang's rules for reading requests are written down precisely, a
+proof checker has verified the guarantees below, and Rattle has checked that Fang's code follows
+those rules exactly. So:
 
 | | Guarantee | In plain words |
 |---|---|---|
@@ -107,12 +108,11 @@ Fang is new. Here is exactly how much has been checked:
 |---|---|---|
 | ✅ | The rules for reading requests, and the two guarantees above | Proved, and checked by a proof checker |
 | ✅ | 18 examples of requests, routes and responses, including the attacks above | Checked against those rules |
-| ⏳ | The core's code, which follows those rules | Written, with its proofs set up, but **not compiled yet** |
-| ⏳ | The framework: `App`, `Request`, `Response` and the server | Written, with tests, but **not compiled yet** |
+| ✅ | The core's code, which follows those rules | Compiled, and proved to follow them exactly |
+| ✅ | The framework: `App`, `Request`, `Response` and the server | Compiled, proved memory safe, and its tests pass |
 
-Why "not compiled yet"? Rattle, the language that Fang is written in, runs only on x86-64 Linux,
-and Fang was started on a Mac. The first build on Linux will show what is left to prove. Until
-then, please don't put Fang in front of real users.
+The proofs cover the core, not your handlers, and Fang is still young. Read the
+[limits](#limits) before you put it in front of real users.
 
 ## Getting started
 
@@ -190,7 +190,8 @@ about code outside the core. That is why the table above says exactly what is co
 <details>
 <summary><strong>Can I use it in production?</strong></summary>
 
-Not yet. See <a href="#where-fang-stands">where Fang stands</a> and the limits below.
+Not yet. The core is proved, but Fang is young and has the limits below, such as no keep-alive
+and no cap on threads.
 </details>
 
 ## Limits
