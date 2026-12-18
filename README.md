@@ -9,8 +9,12 @@
 </p>
 
 <p align="center">
+  Written in <a href="https://github.com/anthropics/rattle">Rattle</a>, Anthropic's language for programs that come with proofs.
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/status-experimental-orange" alt="Status: experimental">
-  <img src="https://img.shields.io/badge/written_in-Rattle-1D4032" alt="Written in Rattle">
+  <a href="https://github.com/anthropics/rattle"><img src="https://img.shields.io/badge/written_in-Rattle-1D4032" alt="Written in Rattle"></a>
   <img src="https://img.shields.io/badge/license-MIT-84CC16" alt="License: MIT">
 </p>
 
@@ -111,20 +115,22 @@ Fang is new. Here is exactly how much has been checked:
 | ✅ | The core's code, which follows those rules | Compiled, and proved to follow them exactly |
 | ✅ | The framework: `App`, `Request`, `Response` and the server | Compiled, proved memory safe, and its tests pass |
 
-The proofs cover the core, not your handlers, and Fang is still young. Read the
-[limits](#limits) before you put it in front of real users.
+The proofs cover the core, not your handlers, and Fang is still young. Rattle itself is a
+research preview that [its README](https://github.com/anthropics/rattle) says is not security audited and should not be used for
+deployment. Read the [limits](#limits) before you put Fang in front of real users.
 
 ## Getting started
 
 You need:
 
 1. **An x86-64 Linux machine.** A cloud VM is fine.
-2. **Rattle**, checked out next to this repository as `../rattle` and built from source, as
-   Rattle's own README explains. This takes a few hours, once.
+2. **Rattle**, from [github.com/anthropics/rattle](https://github.com/anthropics/rattle), checked out next to this repository
+   as `../rattle` and built from source as its README explains. This takes a few hours, once.
 
 Then:
 
 ```sh
+git clone https://github.com/anthropics/rattle       # then build its compiler, as its README explains
 git clone https://github.com/grandimam/fang
 cd fang
 bazel run //examples/hello:hello_unproved   # runs the example app at localhost:8000
@@ -138,7 +144,7 @@ curl localhost:8000/users/42              # {"id":"42","name":"Ada Lovelace","ad
 curl -d name=Grace localhost:8000/users   # {"name":"Grace"}
 ```
 
-New to Rust-style code? [docs/python.md](docs/python.md) maps each Flask habit to Fang, and covers
+New to Rattle? [docs/python.md](docs/python.md) maps each Flask habit to Fang, and covers
 the few things that will surprise you.
 
 ## The API at a glance
@@ -165,6 +171,20 @@ It helps, but no. Fang apps use a small part of the language, and
 </details>
 
 <details>
+<summary><strong>Why does the code look like Rust?</strong></summary>
+
+Because Rattle does: its syntax is Rust's, and it has two ways to write a file, both built by
+Rattle's own compiler. No Rust compiler or Cargo is involved.
+
+- **Plain Rattle** has contracts and proofs. Fang's core, under `core/src`, is written this way.
+- **Rattle's Rust dialect**, which a file turns on with `#![dialect(Rust)]`, needs no contracts,
+  and Rattle still proves it memory safe. The framework under `fang/src` and your apps are written
+  this way, so app code reads like ordinary code.
+
+Every source file ends in `.rt`, Rattle's extension.
+</details>
+
+<details>
 <summary><strong>Do I need to write proofs?</strong></summary>
 
 No. The proofs cover Fang's core, and your code is ordinary code. You get the guarantees above
@@ -174,9 +194,10 @@ without doing anything.
 <details>
 <summary><strong>What is Rattle?</strong></summary>
 
-A programming language that looks like Rust. Its compiler can also check mathematical proofs that
-are written next to the code, so that a promise such as "this function never reads out of bounds"
-is checked, not just hoped for.
+[Rattle](https://github.com/anthropics/rattle) is a programming language from Anthropic that looks like Rust. Its compiler
+can also check mathematical proofs that are written next to the code, so that a promise such as
+"this function never reads out of bounds" is checked, not just hoped for. It is a research
+preview, and runs only on x86-64 Linux.
 </details>
 
 <details>
@@ -191,7 +212,8 @@ about code outside the core. That is why the table above says exactly what is co
 <summary><strong>Can I use it in production?</strong></summary>
 
 Not yet. The core is proved, but Fang is young and has the limits below, such as no keep-alive
-and no cap on threads.
+and no cap on threads. And Rattle is a research preview, which [its README](https://github.com/anthropics/rattle) says is not
+security audited and should not be used for deployment.
 </details>
 
 ## Limits
@@ -218,7 +240,7 @@ and no cap on threads.
 | [examples/hello](examples/hello) | An example app |
 
 The rules and proofs are written in AnTT, the proof language that Rattle uses. You can check them on
-any machine with Rust, Linux or not:
+any machine where Cargo runs, Linux or not:
 
 ```sh
 (cd ../rattle/antt && cargo build --release -p antt)
