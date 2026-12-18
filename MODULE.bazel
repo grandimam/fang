@@ -1,0 +1,12 @@
+"""Fang, an HTTP framework written in Rattle."""
+
+module(name = "fang")
+
+bazel_dep(name = "rattle")
+
+# Rattle has no package registry yet, so Fang builds against a checkout of it.
+# This path assumes that checkout sits beside this one; .bazelrc has it too.
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
