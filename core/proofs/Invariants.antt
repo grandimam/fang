@@ -1,0 +1,97 @@
+-- What each loop keeps true. Most say that the spec of what is left, applied to what has been
+-- done, is the spec of the whole input.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.fang_core.crate.given use
+    bytes-ends_unblank-given, bytes-is_token_text-given, bytes-is_value_text-given,
+    bytes-same-given, bytes-same_lower-given, request-framing-given,
+    request-impl-Parser-feed-given, request-parse_length-given, response-render-given,
+    route-bind-given, route-compile-given, route-segments-given
+from Rattle.fang_core.specs use
+    bind_from, crlf, decimal, decimal_from, ends_unblank, every, feed, field_lines, fit_reason,
+    fit_status, framing, framing_from, is_tchar, is_value_byte, parse_length, same, same_lower,
+    segments, split_from, status_prefix, used
+from RattleOwnership.References use MutValue
+from native.List use drop, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub bytes-same {𝓁} : bytes-same-given {𝓁, _}
+bytes-same = record {
+  loop-i = λ now.
+      (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now)
+      × (same (drop now.i now.a.now) (drop now.i now.b.now) ≡ same now.a.now now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub bytes-same_lower {𝓁} : bytes-same_lower-given {𝓁, _}
+bytes-same_lower = record {
+  loop-i = λ now.
+      (now.i ≤ length now.text.now) × (length now.text.now ≡ length now.word.now)
+      × (same_lower (drop now.i now.text.now) (drop now.i now.word.now)
+        ≡ same_lower now.text.now now.word.now);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub bytes-is_token_text {𝓁} : bytes-is_token_text-given {𝓁, _}
+bytes-is_token_text = record {
+  loop-c = λ now. every is_tchar now.c-iterator ≡ every is_tchar now.bytes.now;
+}
+
+abbrev pub bytes-is_value_text {𝓁} : bytes-is_value_text-given {𝓁, _}
+bytes-is_value_text = record {
+  loop-c = λ now. every is_value_byte now.c-iterator ≡ every is_value_byte now.bytes.now;
+}
+
+abbrev pub bytes-ends_unblank {𝓁} : bytes-ends_unblank-given {𝓁, _}
+bytes-ends_unblank = record {
+  loop-c = λ now. ends_unblank now.last now.c-iterator ≡ ends_unblank now.first now.rest.now;
+}
+
+abbrev pub request-impl-Parser-feed {𝓁} : request-impl-Parser-feed-given {𝓁, _}
+request-impl-Parser-feed = record {
+  loop-byte = λ now.
+      (feed now.self.old now.byte-iterator ≡ feed now.args.self.old now.bytes.now)
+      × (now.taken + used now.self.old now.byte-iterator ≡ used now.args.self.old now.bytes.now)
+      × (now.taken + length now.byte-iterator ≡ length now.bytes.now);
+}
+
+abbrev pub request-framing {𝓁} : request-framing-given {𝓁, _}
+request-framing = record {
+  loop-field = λ now. framing_from now.seen now.field-iterator ≡ framing now.fields.now;
+}
+
+abbrev pub request-parse_length {𝓁} : request-parse_length-given {𝓁, _}
+request-parse_length = record {
+  loop-c = λ now. decimal_from now.n now.c-iterator ≡ parse_length now.value.now;
+}
+
+abbrev pub route-compile {𝓁} : route-compile-given {𝓁, _}
+route-compile = record { loop-segment = λ _. Unit {0} }
+
+abbrev pub route-segments {𝓁} : route-segments-given {𝓁, _}
+route-segments = record {
+  loop-c = λ now. now.done ++ split_from now.current now.c-iterator ≡ segments now.path.now;
+}
+
+abbrev pub route-bind {𝓁} : route-bind-given {𝓁, _}
+route-bind = record {
+  loop-segment = λ now.
+      (bind_from now.values (drop now.i now.pieces.now) now.segment-iterator
+        ≡ bind_from [] now.pieces.now now.args.segments)
+      × (now.i + length now.segment-iterator ≡ length now.pieces.now);
+}
+
+abbrev pub response-render {𝓁} : response-render-given {𝓁, _}
+response-render = record {
+  loop-field = λ now.
+      now.out ++ field_lines now.field-iterator
+      ≡ status_prefix ++ decimal (fit_status now.status) ++ [ 32 ] ++ fit_reason now.reason.now
+        ++ crlf ++ field_lines now.fields.now;
+}
+
+abbrev pub response-push_decimal-size : MutValue (List ℕ) → ℕ → ℕ
+response-push_decimal-size _ n = n

@@ -1,0 +1,19 @@
+-- The proofs that Fang's core computes its spec. Most goals are left to the default tactic, which
+-- knows the lemmas of `specs/Lib.antt` on digits, comparisons and routes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_front, at_take, drop_next, take_next
+from Rattle.fang_core.specs use
+    decimal_large, decimal_small, differ_not_bound, differ_not_same, differ_not_same_lower
+from native.List use elements, lengths
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (
+  auto, with_elements, with_lists, elements, lengths, append-nil, append_assoc,
+  at_back, at_front, at_take, drop_next, take_next,
+  decimal_large, decimal_small, differ_not_bound, differ_not_same, differ_not_same_lower
+)
