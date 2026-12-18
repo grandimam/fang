@@ -7,12 +7,16 @@ pub from Wire use *
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
 from Wire use
-    Field, Head, Parser, content_length, finish, framing, framing_from, head_with, is_done,
-    method_of, parse_length, same, transfer_encoding
+    Field, Head, Parser, Phase, after_head, after_line, after_value, at_field, before_value,
+    content_length, done, every, failed, feed, field, finish, framing, framing_from, head_with,
+    in_method, in_name, in_target, in_value, in_version, is_done, is_tchar, is_value_byte, lower,
+    method_of, parse_length, same, start, step, step_at, transfer_encoding
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌&&◌
+from native.List use take
+from std.List use ◌++◌
 from std.List use List, [], ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -56,3 +60,64 @@ framing_is_framed (f ∷ rest) n h = grind (framing_is_framed rest n, framing_af
 
 pub accepted_is_framed : (p : Parser) (h : Head) → finish p ≡ some h → Framed h.fields h.body_length
 accepted_is_framed p h accepted = framing_is_framed h.fields h.body_length (grind)
+
+-- ---- No header injection
+
+abbrev pub every_field : (Field → Bool) → List Field → Bool
+every_field _ [] = true
+every_field holds (f ∷ rest) = holds f && every_field holds rest
+
+-- A field as Fang hands it on: a token for a name, and a value with no CR, LF or NUL.
+abbrev pub is_clean : Field → Bool
+is_clean f = every is_tchar f.name && every is_value_byte f.value
+
+pub value_byte_is_no_break : (c : ℕ) → is_value_byte c ≡ true → (c ≢ 13) × (c ≢ 10) × (c ≢ 0)
+value_byte_is_no_break c h = grind
+
+pub every_append : (holds : ℕ → Bool) (xs : List ℕ) (c : ℕ)
+    → every holds (xs ++ [ c ]) ≡ (every holds xs && holds c)
+every_append holds [] c = grind
+every_append holds (x ∷ xs) c = grind (every_append holds xs c)
+
+pub every_take : (holds : ℕ → Bool) (n : ℕ) (xs : List ℕ)
+    → every holds xs ≡ true → every holds (take n xs) ≡ true
+every_take holds zero xs h = refl
+every_take holds (suc n) [] h = refl
+every_take holds (suc n) (x ∷ xs) h = grind (every_take holds n xs)
+
+pub every_field_append : (holds : Field → Bool) (fs : List Field) (f : Field)
+    → every_field holds (fs ++ [ f ]) ≡ (every_field holds fs && holds f)
+every_field_append holds [] f = grind
+every_field_append holds (g ∷ fs) f = grind (every_field_append holds fs f)
+
+pub lower_keeps_tchar : (c : ℕ) → is_tchar c ≡ true → is_tchar (lower c) ≡ true
+lower_keeps_tchar c h = grind
+
+-- What the parser keeps true of what it has read.
+abbrev pub Clean : Parser → Type 0
+Clean p =
+    (every_field is_clean p.fields ≡ true) × (every is_tchar p.name ≡ true)
+    × (every is_value_byte p.value ≡ true)
+
+pub step_at_is_clean : (phase : Phase) (p : Parser) (c : ℕ) → Clean p → Clean (step_at phase p c)
+step_at_is_clean in_method p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean in_target p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean in_version p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean after_line p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean at_field p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean in_name p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean before_value p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean in_value p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean after_value p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean after_head p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean done p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+step_at_is_clean failed p c h = grind (every_append, every_take, every_field_append, lower_keeps_tchar)
+
+pub feed_is_clean : (p : Parser) (bytes : List ℕ) → Clean p → Clean (feed p bytes)
+feed_is_clean p [] h = h
+feed_is_clean p (c ∷ rest) h = grind (feed_is_clean (step p c) rest (step_at_is_clean p.phase p c h))
+
+-- So every field of an accepted request is clean.
+pub accepted_is_clean : (bytes : List ℕ) (h : Head)
+    → finish (feed start bytes) ≡ some h → every_field is_clean h.fields ≡ true
+accepted_is_clean bytes h accepted = grind (feed_is_clean start bytes (refl, refl, refl))
