@@ -1,10 +1,17 @@
-//! Building JSON text, for `Response::json`. Fang's stand-in for `jsonify`.
+//! JSON: building it for `Response::json`, as `jsonify` does, and reading it from a request, as
+//! `request.get_json()` does.
+
+use std::fmt;
 
 /// A JSON value.
 ///
 /// ```
 /// let user = Json::object().set("id", 42).set("name", "Ada").set("admin", false);
 /// Response::json(user)  // {"id":42,"name":"Ada","admin":false}
+///
+/// let data = Json::parse(r#"{"name": "Ada", "age": 36}"#)?;
+/// data.get_str("name")  // Some("Ada")
+/// data.get_i64("age")   // Some(36)
 /// ```
 pub enum Json {
     Null,
@@ -41,6 +48,103 @@ impl Json {
             items.push(value.into());
         }
         self
+    }
+
+    /// Reads JSON text. Numbers without a fraction or an exponent that fit in an `i64` become
+    /// `Int`, and the rest `Float`. Values nested deeper than 128 are refused.
+    pub fn parse(text: &str) -> Result<Json, JsonError> {
+        let mut reader = Reader { bytes: text.as_bytes(), at: 0, depth: 0 };
+        reader.skip_blanks();
+        let value = reader.value()?;
+        reader.skip_blanks();
+        if reader.at < reader.bytes.len() {
+            return Err(reader.fail("more text after the value"));
+        }
+        Ok(value)
+    }
+
+    /// The value of a key in an object, as `data.get("name")` in Python. If the key comes twice,
+    /// the last one counts, as in Python.
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        let mut found = None;
+        if let Json::Object(pairs) = self {
+            for (name, value) in pairs {
+                if name == key {
+                    found = Some(value);
+                }
+            }
+        }
+        found
+    }
+
+    /// An item of a list, by its index.
+    pub fn at(&self, index: usize) -> Option<&Json> {
+        match self {
+            Json::List(items) => items.get(index),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Text(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The value as an integer, if it is one.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The value as a number, whether it was written with a fraction or not.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Int(value) => Some(*value as f64),
+            Json::Float(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_list(&self) -> Option<&[Json]> {
+        match self {
+            Json::List(items) => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Json::Null)
+    }
+
+    /// A key's value as text: `data.get_str("name")`.
+    pub fn get_str(&self, key: &str) -> Option<&str> {
+        self.get(key).and_then(|value| value.as_str())
+    }
+
+    /// A key's value as an integer: `data.get_i64("age")`.
+    pub fn get_i64(&self, key: &str) -> Option<i64> {
+        self.get(key).and_then(|value| value.as_i64())
+    }
+
+    /// A key's value as a number: `data.get_f64("price")`.
+    pub fn get_f64(&self, key: &str) -> Option<f64> {
+        self.get(key).and_then(|value| value.as_f64())
+    }
+
+    /// A key's value as `true` or `false`: `data.get_bool("admin")`.
+    pub fn get_bool(&self, key: &str) -> Option<bool> {
+        self.get(key).and_then(|value| value.as_bool())
     }
 
     /// The value as JSON text.
@@ -81,6 +185,275 @@ impl Json {
                 }
                 out.push('}');
             }
+        }
+    }
+}
+
+/// Why some text isn't JSON, and where.
+pub struct JsonError {
+    /// The byte where reading stopped.
+    pub at: usize,
+    pub reason: &'static str,
+}
+
+impl fmt::Display for JsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at byte {}", self.reason, self.at)
+    }
+}
+
+impl fmt::Debug for JsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+/// The deepest nesting that `Json::parse` reads, so that no request can overflow the stack.
+const MAX_DEPTH: usize = 128;
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    depth: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn fail(&self, reason: &'static str) -> JsonError {
+        JsonError { at: self.at, reason }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    fn skip_blanks(&mut self) {
+        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.peek() {
+            self.at += 1;
+        }
+    }
+
+    /// Takes `word` if the text goes on with it.
+    fn take(&mut self, word: &[u8]) -> bool {
+        if self.bytes[self.at..].starts_with(word) {
+            self.at += word.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn value(&mut self) -> Result<Json, JsonError> {
+        match self.peek() {
+            Some(b'n') if self.take(b"null") => Ok(Json::Null),
+            Some(b't') if self.take(b"true") => Ok(Json::Bool(true)),
+            Some(b'f') if self.take(b"false") => Ok(Json::Bool(false)),
+            Some(b'"') => Ok(Json::Text(self.text()?)),
+            Some(b'[') => self.list(),
+            Some(b'{') => self.object(),
+            Some(b'-' | b'0'..=b'9') => self.number(),
+            Some(_) => Err(self.fail("a value was expected")),
+            None => Err(self.fail("the text ended early")),
+        }
+    }
+
+    fn enter(&mut self) -> Result<(), JsonError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.fail("values nested too deeply"));
+        }
+        self.depth += 1;
+        self.at += 1;
+        self.skip_blanks();
+        Ok(())
+    }
+
+    fn list(&mut self) -> Result<Json, JsonError> {
+        self.enter()?;
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.at += 1;
+            self.depth -= 1;
+            return Ok(Json::List(items));
+        }
+        loop {
+            items.push(self.value()?);
+            self.skip_blanks();
+            match self.peek() {
+                Some(b',') => {
+                    self.at += 1;
+                    self.skip_blanks();
+                }
+                Some(b']') => {
+                    self.at += 1;
+                    self.depth -= 1;
+                    return Ok(Json::List(items));
+                }
+                _ => return Err(self.fail("',' or ']' was expected")),
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<Json, JsonError> {
+        self.enter()?;
+        let mut pairs = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+            self.depth -= 1;
+            return Ok(Json::Object(pairs));
+        }
+        loop {
+            if self.peek() != Some(b'"') {
+                return Err(self.fail("a key in quotes was expected"));
+            }
+            let key = self.text()?;
+            self.skip_blanks();
+            if self.peek() != Some(b':') {
+                return Err(self.fail("':' was expected"));
+            }
+            self.at += 1;
+            self.skip_blanks();
+            let value = self.value()?;
+            pairs.push((key, value));
+            self.skip_blanks();
+            match self.peek() {
+                Some(b',') => {
+                    self.at += 1;
+                    self.skip_blanks();
+                }
+                Some(b'}') => {
+                    self.at += 1;
+                    self.depth -= 1;
+                    return Ok(Json::Object(pairs));
+                }
+                _ => return Err(self.fail("',' or '}' was expected")),
+            }
+        }
+    }
+
+    /// A string, from its opening quote.
+    fn text(&mut self) -> Result<String, JsonError> {
+        self.at += 1;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let byte = match self.peek() {
+                Some(byte) => byte,
+                None => return Err(self.fail("a string has no closing quote")),
+            };
+            self.at += 1;
+            match byte {
+                b'"' => break,
+                b'\\' => self.escape(&mut out)?,
+                0..=0x1f => return Err(self.fail("a control character in a string")),
+                _ => out.push(byte),
+            }
+        }
+        // The input was UTF-8, and only whole characters were copied or added.
+        String::from_utf8(out).map_err(|_| self.fail("a string isn't UTF-8"))
+    }
+
+    fn escape(&mut self, out: &mut Vec<u8>) -> Result<(), JsonError> {
+        let byte = match self.peek() {
+            Some(byte) => byte,
+            None => return Err(self.fail("the text ended early")),
+        };
+        self.at += 1;
+        let plain = match byte {
+            b'"' => b'"',
+            b'\\' => b'\\',
+            b'/' => b'/',
+            b'b' => 8,
+            b'f' => 12,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'u' => {
+                let c = self.code_point()?;
+                let mut buffer = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
+                return Ok(());
+            }
+            _ => return Err(self.fail("an unknown escape")),
+        };
+        out.push(plain);
+        Ok(())
+    }
+
+    /// The character of a `\u` escape, after the `u`, with the second half of a surrogate pair.
+    fn code_point(&mut self) -> Result<char, JsonError> {
+        let first = self.hex4()?;
+        let code = if (0xD800..0xDC00).contains(&first) {
+            if !self.take(b"\\u") {
+                return Err(self.fail("half of a surrogate pair"));
+            }
+            let second = self.hex4()?;
+            if !(0xDC00..0xE000).contains(&second) {
+                return Err(self.fail("half of a surrogate pair"));
+            }
+            0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+        } else {
+            first
+        };
+        char::from_u32(code).ok_or_else(|| self.fail("half of a surrogate pair"))
+    }
+
+    fn hex4(&mut self) -> Result<u32, JsonError> {
+        let mut code = 0u32;
+        for _ in 0..4 {
+            let digit = match self.peek().and_then(|byte| (byte as char).to_digit(16)) {
+                Some(digit) => digit,
+                None => return Err(self.fail("four hex digits were expected")),
+            };
+            code = code * 16 + digit;
+            self.at += 1;
+        }
+        Ok(code)
+    }
+
+    fn number(&mut self) -> Result<Json, JsonError> {
+        let start = self.at;
+        if self.peek() == Some(b'-') {
+            self.at += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.at += 1,
+            Some(b'1'..=b'9') => self.digits(),
+            _ => return Err(self.fail("a digit was expected")),
+        }
+        let mut whole = true;
+        if self.peek() == Some(b'.') {
+            whole = false;
+            self.at += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(self.fail("a digit was expected"));
+            }
+            self.digits();
+        }
+        if let Some(b'e' | b'E') = self.peek() {
+            whole = false;
+            self.at += 1;
+            if let Some(b'+' | b'-') = self.peek() {
+                self.at += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(self.fail("a digit was expected"));
+            }
+            self.digits();
+        }
+        // Only ASCII was taken, so this can't fail.
+        let text = std::str::from_utf8(&self.bytes[start..self.at]).unwrap_or("");
+        if whole {
+            if let Ok(value) = text.parse::<i64>() {
+                return Ok(Json::Int(value));
+            }
+        }
+        match text.parse::<f64>() {
+            Ok(value) => Ok(Json::Float(value)),
+            Err(_) => Err(self.fail("a number out of range")),
+        }
+    }
+
+    fn digits(&mut self) {
+        while let Some(b'0'..=b'9') = self.peek() {
+            self.at += 1;
         }
     }
 }
